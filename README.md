@@ -97,10 +97,28 @@ items and check or uncheck them. Only adults can connect AnyList or delete
 completed items. Main navigation is on the left on wide screens and at the
 bottom on phones.
 
-Open **Appearance** from the main navigation to choose from 16 device palettes,
-or select **Use household default**. The choice is saved in that browser.
+Open **Appearance** from the main navigation. **Colors** contains the 16 plain
+palettes. **Holiday themes** contains Christmas, Halloween, Valentine’s Day,
+and Thanksgiving treatments.
+You can also select **Use household default**. The choice is saved in that browser.
 Light/dark mode and any scheduled dark mode remain separate. The household
 default remains one of Green, Slate, Blue, or Warm.
+
+Christmas, Halloween, Valentine’s Day, and Thanksgiving are manual choices,
+available all year. Each adds a matching ornament, an illustrated calendar frame,
+and a coordinated header: Christmas garlands and warm lights, Halloween pumpkins
+and webs, Valentine hearts and ribbons, or Thanksgiving leaves and harvest details.
+Decorations are static and stay outside event text and task controls.
+Each holiday also has a repeating wallpaper, solid cream or blush panels, and
+matching borders. Dark mode keeps the holiday pattern with darker panels.
+The **Colors** palettes and the quiet Settings layout are unchanged.
+Christmas offers two choices: **Snowflakes** and **Ornaments**.
+Snowflakes pairs the evergreen design with faded snowflakes. Ornaments uses a
+user-supplied background image, optimized for local loading, behind solid panels,
+with a separate hanging-glass-ornament banner and champagne-gold trim.
+No holiday image is loaded from an external service at runtime.
+Your selection stays on that device until you change it; dates never switch
+themes. Use **Use household default** to remove the holiday decoration.
 
 Paired displays show an on-screen keyboard when a text field receives focus.
 After 60 seconds without activity in Lists, they return to Calendar. Unfinished
