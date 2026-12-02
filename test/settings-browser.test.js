@@ -134,7 +134,7 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     if (!/^[\w.-]+$/.test(filename)) { res.writeHead(404); return res.end(); }
     try {
       const bytes = fs.readFileSync(new URL(filename, publicRoot));
-      res.writeHead(200, { 'Content-Type': filename.endsWith('.js') ? 'text/javascript' : filename.endsWith('.css') ? 'text/css' : 'text/html' }); res.end(bytes);
+      res.writeHead(200, { 'Content-Type': filename.endsWith('.js') ? 'text/javascript' : filename.endsWith('.css') ? 'text/css' : filename.endsWith('.webp') ? 'image/webp' : 'text/html' }); res.end(bytes);
     } catch { res.writeHead(404); res.end(); }
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -211,7 +211,7 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
 
   await t.test('failed weather loading does not block other settings and can be retried', async () => {
     assert.equal(await evaluate('document.querySelector("#release-info").textContent'), 'Installed version: 0.3.3');
-    assert.equal(await evaluate('document.querySelectorAll("[role=tab]").length'), 8);
+    assert.equal(await evaluate('document.querySelectorAll("#settings-tabs [role=tab]").length'), 8);
     assert.equal(await evaluate('!!document.querySelector("#settings-tab-routines")'), true);
     assert.equal(await evaluate('document.querySelector("#weather-form input").disabled'), true);
     failWeatherLoad = false;
@@ -872,6 +872,7 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
   });
 
   await t.test('device palette picker applies all themes, preserves dark mode, and restores household default', async () => {
+    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     await click('[data-nav="calendar"]');
     await click('#appearance-menu-button');
     assert.equal(await evaluate('document.body.dataset.view'), 'calendar', 'Opening the palette must not navigate away from Calendar');
@@ -882,10 +883,11 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     assert.equal(cardDesign.overlapOne, true); assert.equal(cardDesign.overlapTwo, true);
     assert.deepEqual(cardDesign.layers, [0, 1, 2]);
     const lightAccents = {};
-    const themes = ['green', 'slate', 'blue', 'warm', 'teal', 'purple', 'rose', 'ocean', 'forest', 'midnight', 'sunset', 'monochrome', 'lavender', 'coral', 'berry', 'sand'];
-    assert.equal(await evaluate('document.querySelectorAll("[data-device-theme]").length'), 16);
+    const themes = ['green', 'slate', 'blue', 'warm', 'teal', 'purple', 'rose', 'ocean', 'forest', 'midnight', 'sunset', 'monochrome', 'lavender', 'coral', 'berry', 'sand', 'christmas', 'christmas-photo', 'halloween', 'valentine', 'thanksgiving'];
+    assert.equal(await evaluate('document.querySelectorAll("[data-device-theme]").length'), themes.length);
     const roleContrast = async () => evaluate(`(()=>{const panel=document.createElement('section');panel.className='settings-panel';panel.innerHTML='<form class="settings-form"><label>Sample label<input value="Sample value"></label></form><span class="muted">Muted text</span><p class="form-status error">Sample error</p><p id="list-status" data-state="error">List error</p><p class="connection-status" data-state="stale">List is stale</p><button style="outline:3px solid var(--focus)">Focus</button>';document.body.append(panel);const rgb=value=>{const mixed=value.match(/color\\(srgb ([^)]+)\\)/),channels=(mixed?mixed[1]:value.match(/rgba?\\(([^)]+)\\)/)[1]).match(/[\\d.]+/g).slice(0,3).map(Number);return mixed?channels.map(channel=>channel*255):channels},luminance=value=>{const c=rgb(value).map(n=>n/255).map(n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4);return .2126*c[0]+.7152*c[1]+.0722*c[2]},contrast=(a,b)=>{const x=luminance(a),y=luminance(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05)},surface=getComputedStyle(panel).backgroundColor,label=getComputedStyle(panel.querySelector('label')),input=getComputedStyle(panel.querySelector('input')),muted=getComputedStyle(panel.querySelector('.muted')),error=getComputedStyle(panel.querySelector('.form-status')),listError=getComputedStyle(panel.querySelector('#list-status')),stale=getComputedStyle(panel.querySelector('.connection-status')),focus=getComputedStyle(panel.querySelector('button'));const result={muted:contrast(muted.color,surface),label:contrast(label.color,surface),input:contrast(input.color,input.backgroundColor),error:contrast(error.color,error.backgroundColor),listError:contrast(listError.color,listError.backgroundColor),stale:contrast(stale.color,stale.backgroundColor),focus:contrast(focus.outlineColor,surface)};panel.remove();return result})()`);
     for (const theme of themes) {
+      await click(`#appearance-tab-${theme.startsWith('christmas') || ['halloween', 'valentine', 'thanksgiving'].includes(theme) ? 'holidays' : 'colors'}`);
       await click(`[data-device-theme="${theme}"]`);
       const values = await evaluate(`(()=>{const root=getComputedStyle(document.documentElement),button=getComputedStyle(document.querySelector("#theme-toggle"));return {theme:document.body.dataset.theme,accent:root.getPropertyValue("--accent").trim(),muted:root.getPropertyValue("--muted").trim(),focus:getComputedStyle(document.querySelector("#today")).outlineColor,header:getComputedStyle(document.querySelector("header")).backgroundColor,preview:getComputedStyle(document.querySelector(".palette-${theme}")).backgroundColor,device:localStorage.getItem("family-hub-device-theme")}})()`);
       assert.equal(values.theme, theme); assert.equal(values.device, theme);
@@ -900,7 +902,8 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
       assert.ok(contrast.focus >= 3, `${theme} focus outline contrast: ${contrast.focus}`);
       lightAccents[theme] = values.accent;
     }
-    assert.equal(new Set(Object.values(lightAccents)).size, 16);
+    assert.equal(new Set(Object.values(lightAccents)).size, themes.length);
+    await click('#appearance-tab-colors');
     for (const width of [390, 760, 1024, 1440, 1920]) {
       await send('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: false });
       assert.equal(await evaluate('document.documentElement.scrollWidth > innerWidth'), false, `Appearance overflow at ${width}px`);
@@ -910,6 +913,7 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     assert.equal(await evaluate('document.body.classList.contains("display-dim")'), true);
     const darkAccents = {};
     for (const theme of themes) {
+      await click(`#appearance-tab-${theme.startsWith('christmas') || ['halloween', 'valentine', 'thanksgiving'].includes(theme) ? 'holidays' : 'colors'}`);
       await click(`[data-device-theme="${theme}"]`);
       const dark = await evaluate(`(()=>{const root=getComputedStyle(document.documentElement),holder=document.createElement("div");holder.innerHTML='<div class="day today">Today</div><button class="event">Event</button><button class="agenda-event">Agenda</button>';document.body.append(holder);const rgb=value=>{const mixed=value.match(/color\\(srgb ([^)]+)\\)/),channels=(mixed?mixed[1]:value.match(/rgba?\\(([^)]+)\\)/)[1]).match(/[\\d.]+/g).slice(0,3).map(Number);return mixed?channels.map(channel=>channel*255):channels},luminance=value=>{const c=rgb(value).map(n=>n/255).map(n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4);return .2126*c[0]+.7152*c[1]+.0722*c[2]},contrast=(a,b)=>{const x=luminance(a),y=luminance(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05)},event=getComputedStyle(holder.querySelector('.event')),agenda=getComputedStyle(holder.querySelector('.agenda-event')),today=getComputedStyle(holder.querySelector('.day.today')),palette=document.querySelector('[data-device-theme="${theme}"]'),paletteStyle=getComputedStyle(palette),paletteDots=[...palette.querySelectorAll('.palette-preview i')].map(node=>getComputedStyle(node).backgroundColor),result={theme:document.body.dataset.theme,accent:root.getPropertyValue('--accent').trim(),muted:getComputedStyle(document.querySelector('.muted')).color,header:getComputedStyle(document.querySelector('header')).backgroundColor,primary:getComputedStyle(document.querySelector('.primary')).backgroundColor,focus:getComputedStyle(document.querySelector('#today')).outlineColor,backdrop:getComputedStyle(document.querySelector('dialog')).boxShadow,eventContrast:contrast(event.color,event.backgroundColor),eventColor:event.color,eventBackground:event.backgroundColor,agendaContrast:contrast(agenda.color,agenda.backgroundColor),todayContrast:contrast(today.color,today.backgroundColor),paletteBackgroundLuminance:luminance(paletteStyle.backgroundColor),paletteTextContrast:contrast(paletteStyle.color,paletteStyle.backgroundColor),paletteFirstDot:paletteDots[0]};holder.remove();return result})()`);
       assert.equal(dark.theme, theme); assert.ok(dark.accent && dark.muted && dark.header && dark.primary && dark.focus && dark.backdrop);
@@ -928,7 +932,7 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
       assert.ok(contrast.focus >= 3, `${theme} dark focus outline contrast: ${contrast.focus}`);
       darkAccents[theme] = dark.accent;
     }
-    assert.equal(new Set(Object.values(darkAccents)).size, 16, 'dark accents retain each palette color');
+    assert.equal(new Set(Object.values(darkAccents)).size, themes.length, 'dark accents retain each palette color');
     for (const width of [390, 1440]) {
       await send('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: false });
       assert.equal(await evaluate('document.documentElement.scrollWidth > innerWidth'), false, `dark calendar overflow at ${width}px`);
@@ -942,6 +946,70 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     await click('#theme-toggle');
     assert.equal(await evaluate('document.body.classList.contains("display-dim")'), false);
     assert.deepEqual(exceptions, []);
+  });
+  await t.test('holiday themes are manual choices with persistent matching ornaments', async () => {
+    await click('[data-nav="calendar"]');
+    assert.equal(await evaluate('document.documentElement.hasAttribute("data-holiday")'), false, 'Household default never activates a holiday by date');
+    let snowflakeBanner;
+    assert.equal(await evaluate('document.querySelector("[data-device-theme=christmas-grinch]")'), null);
+    for (const holiday of ['christmas', 'christmas-photo', 'halloween', 'valentine', 'thanksgiving']) {
+      await click('#appearance-menu-button');
+      await click('#appearance-tab-holidays');
+      assert.equal(await evaluate('document.querySelector("#appearance-dialog").open'), true, 'Changing tabs must not close Appearance');
+      assert.equal(await evaluate('document.querySelector("#device-theme-options").hidden'), true);
+      assert.equal(await evaluate('document.querySelector("#holiday-theme-options").hidden'), false);
+      assert.equal(await evaluate('document.querySelectorAll("#holiday-theme-options [data-device-theme]").length'), 5);
+      await screenshot(`holiday-picker-${holiday}`);
+      await click(`[data-device-theme="${holiday}"]`);
+      await click('#appearance-close');
+      assert.equal(await evaluate('document.documentElement.dataset.holiday'), holiday.startsWith('christmas') ? 'christmas' : holiday);
+      assert.equal(await evaluate('document.documentElement.dataset.holidayVariant'), holiday);
+      assert.equal(await evaluate('document.querySelector("#holiday-ornament").getAttribute("aria-hidden")'), 'true');
+      assert.equal(await evaluate('[...document.querySelectorAll("#holiday-ornament svg")].filter(svg=>getComputedStyle(svg).display!=="none").length'), 1);
+      assert.equal(await evaluate('getComputedStyle(document.querySelector(".holiday-frame-top")).backgroundImage.includes("data:image/svg+xml")'), true);
+      assert.equal(await evaluate('document.querySelector(".holiday-frame").getAttribute("aria-hidden")'), 'true');
+      assert.equal(await evaluate('getComputedStyle(document.querySelector(".holiday-frame")).pointerEvents'), 'none');
+      const materials = await evaluate('(()=>{const body=getComputedStyle(document.body),card=getComputedStyle(document.querySelector(".calendar"));return {wallpaper:body.backgroundImage,backdrop:body.backgroundColor,panel:card.backgroundColor,panelImage:card.backgroundImage,border:card.borderStyle}})()');
+      assert.ok(materials.wallpaper.includes(holiday === 'christmas-photo' ? '/christmas-ornaments.webp' : 'data:image/svg+xml'), `${holiday} has a local background`);
+      const banner = await evaluate('getComputedStyle(document.querySelector(".holiday-frame-top")).backgroundImage');
+      if (holiday === 'christmas') snowflakeBanner = banner;
+      if (holiday === 'christmas-photo') {
+        assert.notEqual(banner, snowflakeBanner, 'Ornaments must not reuse the Snowflakes banner');
+        assert.deepEqual(await evaluate('(async()=>{const image=new Image();image.src="/christmas-ornaments.webp";await image.decode();return {width:image.naturalWidth,height:image.naturalHeight}})()'), { width: 720, height: 720 });
+      }
+      assert.notEqual(materials.backdrop, materials.panel, `${holiday} panels stand apart from the wallpaper`);
+      assert.equal(materials.panelImage, 'none', 'Patterns must not appear behind event text');
+      assert.equal(materials.border, 'solid');
+      const settingsWallpaper = await evaluate('(()=>{const previous=document.body.dataset.view;document.body.dataset.view="settings";const image=getComputedStyle(document.body).backgroundImage;document.body.dataset.view=previous;return image})()');
+      assert.equal(settingsWallpaper, 'none', 'Settings must keep its quiet background');
+      for (const id of ['appearance-menu-button', 'theme-toggle', 'menu-button']) {
+        assert.equal(await evaluate(`getComputedStyle(document.querySelector("#${id}")).color`), 'rgb(233, 221, 197)', `${holiday} ${id} stays legible against the dark rail`);
+      }
+      for (const width of [390, 1440]) {
+        await send('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: false });
+        assert.equal(await evaluate('document.documentElement.scrollWidth > innerWidth'), false);
+        const overlap = await evaluate('(()=>{const ornament=document.querySelector("#holiday-ornament").getBoundingClientRect(),actions=document.querySelector(".month-actions").getBoundingClientRect();return ornament.right>actions.left&&ornament.left<actions.right&&ornament.bottom>actions.top&&ornament.top<actions.bottom})()');
+        assert.equal(overlap, false, `${holiday} must not overlap month controls at ${width}px`);
+        const frameClear = await evaluate('(()=>{const frame=document.querySelector(".holiday-frame-top").getBoundingClientRect(),title=document.querySelector(".calendar .section-head").getBoundingClientRect();return frame.bottom<=title.top+2})()');
+        assert.equal(frameClear, true, `${holiday} artwork must stay above the calendar controls`);
+        await screenshot(`holiday-${holiday}-${width}`);
+      }
+      await click('#theme-toggle');
+      assert.equal(await evaluate(`getComputedStyle(document.body).backgroundImage.includes(${JSON.stringify(holiday === 'christmas-photo' ? '/christmas-ornaments.webp' : 'data:image/svg+xml')})`), true, 'Dark mode retains the selected holiday background');
+      await screenshot(`holiday-${holiday}-dark`);
+      await click('#theme-toggle');
+    }
+    assert.equal(await evaluate('localStorage.getItem("family-hub-device-theme")'), 'thanksgiving');
+    await click('#appearance-menu-button');
+    await evaluate('document.querySelector("#appearance-tab-holidays").focus();document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowLeft",bubbles:true}))');
+    assert.equal(await evaluate('document.activeElement.id'), 'appearance-tab-colors');
+    assert.equal(await evaluate('document.querySelector("#appearance-tab-colors").getAttribute("aria-selected")'), 'true');
+    assert.equal(await evaluate('document.querySelector("#holiday-theme-options").hidden'), true);
+    await click('[data-device-theme="green"]');
+    await until(() => evaluate('!document.documentElement.hasAttribute("data-holiday")'));
+    assert.equal(await evaluate('getComputedStyle(document.querySelector("#holiday-ornament")).display'), 'none');
+    await click('#theme-household-default');
+    await click('#appearance-close');
   });
   assert.deepEqual(exceptions, []);
 });

@@ -1,0 +1,203 @@
+/* Manually selected holiday palettes share the existing semantic color roles. */
+html[data-theme="christmas"],body[data-theme="christmas"]{--palette-accent:#236747;--green:#1d5138;--accent:#236747;--bg:#eef3ee;--paper:#fffdf8;--ink:#24352c;--line:#d5e2d8;--mint:#e3eee6;--blue:#e4eee8;--sand:#f6efe2;--danger:#a33b32;--control:#fff;--focus:#6aa884;--outside-day:#7d9084;--header-bg:#1d5138;--primary-bg:#1d5138}
+html[data-theme="halloween"],body[data-theme="halloween"]{--palette-accent:#78448d;--green:#543060;--accent:#78448d;--bg:#f5edf8;--paper:#fffaf5;--ink:#352b3b;--line:#e2d4e8;--mint:#eee0f2;--blue:#e9e2f0;--sand:#f9e9d6;--danger:#a33b32;--control:#fff;--focus:#ab7cbb;--outside-day:#95849d;--header-bg:#543060;--primary-bg:#543060}
+html[data-theme="thanksgiving"],body[data-theme="thanksgiving"]{--palette-accent:#a46a35;--green:#795028;--accent:#a46a35;--bg:#f8f1e6;--paper:#fffdf8;--ink:#43362b;--line:#ead9c4;--mint:#f3e6d4;--blue:#eee8df;--sand:#f6e7d0;--danger:#a0443d;--control:#fff;--focus:#d19a5c;--outside-day:#a08b74;--header-bg:#795028;--primary-bg:#795028}
+.palette-christmas{--palette-bg:#eef3ee;--palette-surface:#fffdf8;--palette-ink:#24352c;--palette-accent:#236747}
+.palette-halloween{--palette-bg:#f5edf8;--palette-surface:#fffaf5;--palette-ink:#352b3b;--palette-accent:#78448d}
+.palette-thanksgiving{--palette-bg:#f8f1e6;--palette-surface:#fffdf8;--palette-ink:#43362b;--palette-accent:#a46a35}
+html[data-theme="valentine"],body[data-theme="valentine"]{--palette-accent:#b23a68;--green:#7d3350;--accent:#b23a68;--bg:#faeef3;--paper:#fffafd;--ink:#432c36;--line:#ecd3de;--mint:#f4e1ea;--blue:#ebe6f0;--sand:#f7eee6;--danger:#a23b40;--control:#fff;--focus:#d77998;--outside-day:#a18a94;--header-bg:#7d3350;--primary-bg:#7d3350}
+.palette-valentine{--palette-bg:#faeef3;--palette-surface:#fffafd;--palette-ink:#432c36;--palette-accent:#b23a68}
+
+#holiday-ornament{display:none;width:54px;height:76px;flex:none;align-self:center;pointer-events:none}
+html[data-holiday] #holiday-ornament{display:block}
+#holiday-ornament svg{display:none;width:100%;height:100%;overflow:visible}
+html[data-holiday="christmas"] #holiday-ornament .ornament-winter,
+html[data-holiday="valentine"] #holiday-ornament .ornament-valentine,
+html[data-holiday="halloween"] #holiday-ornament .ornament-halloween,
+html[data-holiday="thanksgiving"] #holiday-ornament .ornament-harvest{display:block}
+.ornament .string,.ornament .vein{fill:none;stroke:var(--ink);stroke-width:1.4;stroke-linecap:round}
+.ornament-winter .cap,.ornament-winter .band{fill:#c4a15a}
+.ornament-winter .ball{fill:#1f6b45;stroke:#c4a15a;stroke-width:1.6}
+.ornament-winter .leaf{fill:#2f8a55}
+.ornament-winter .berry{fill:#9a3d4a}
+.ornament-winter .shine{fill:none;stroke:#fff;stroke-width:2;stroke-linecap:round;opacity:.6}
+.ornament-valentine .heart{fill:#b23a68}
+.ornament-valentine .shine{fill:#fff;opacity:.35}
+.ornament-harvest .leaf{fill:#c47a32;stroke:#8a5528;stroke-width:1.2}
+.ornament-harvest .vein{stroke:#8a5528}
+html.display-dim .ornament-winter .ball{fill:#2f8f5e;stroke:#e2c27a}
+html.display-dim .ornament-winter .cap,html.display-dim .ornament-winter .band{fill:#e2c27a}
+html.display-dim .ornament-winter .leaf{fill:#3ea56a}
+html.display-dim .ornament .string,html.display-dim .ornament .vein{stroke:#e8eaed}
+html.display-dim .ornament-valentine .heart{fill:#d86b90}
+html.display-dim .ornament-harvest .leaf{fill:#d4924c;stroke:#e2c27a}
+@media(max-width:760px){#holiday-ornament{width:40px;height:56px}}
+
+.ornament-halloween .pumpkin{fill:#d77b27;stroke:#88451e;stroke-width:1.4}
+.ornament-halloween .rib{fill:none;stroke:#aa551d;stroke-width:1.4}
+.ornament-halloween .stem{fill:#5c7747}
+.ornament-halloween .face{fill:#49304f}
+/* Keep the ornament inside the existing heading area, away from month controls. */
+.holiday-heading{position:relative}
+html[data-holiday] .holiday-heading{padding-left:40px}
+#holiday-ornament{position:absolute;left:0;top:0;width:32px;height:42px}
+@media(max-width:760px){html[data-holiday] .holiday-heading{padding-left:30px}#holiday-ornament{width:24px;height:34px}}
+html[data-holiday]:not(.display-dim),body[data-theme="christmas"]:not(.display-dim),body[data-theme="halloween"]:not(.display-dim),body[data-theme="valentine"]:not(.display-dim),body[data-theme="thanksgiving"]:not(.display-dim){--focus:var(--palette-accent)}
+
+/* Appearance separates plain palettes from illustrated holiday treatments. */
+.appearance-tabs{display:flex;gap:22px;margin:14px 0 12px;border-bottom:1px solid var(--line)}
+.appearance-tabs [role="tab"]{min-height:44px;padding:8px 1px;border:0;border-bottom:2px solid transparent;border-radius:0;background:none;color:var(--muted);font-weight:600;box-shadow:none}
+.appearance-tabs [aria-selected="true"]{color:var(--ink);border-bottom-color:var(--accent)}
+.appearance-palettes[hidden]{display:none}
+#holiday-theme-options{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;max-height:min(470px,60vh)}
+#holiday-theme-options .holiday-theme-choice{position:relative;display:flex;align-items:stretch;justify-content:flex-start;text-align:left;min-height:164px;padding:0 12px 12px;gap:8px;border-radius:8px;overflow:hidden}
+.holiday-theme-choice .palette-preview{display:none}
+.holiday-theme-choice small{font-size:.78rem;line-height:1.4;font-weight:400;color:var(--palette-preview-ink)}
+.holiday-preview-art{display:block;height:66px;flex:none;margin:0 -12px 2px;background-image:var(--holiday-art);background-size:280px 60px;background-repeat:repeat-x;background-position:center top;border-bottom:1px solid color-mix(in srgb,var(--palette-accent) 15%,transparent)}
+
+/* A dedicated frame band keeps artwork out of calendar events and controls. */
+.holiday-frame{display:none;position:absolute;inset:0;pointer-events:none;overflow:hidden;border-radius:inherit;z-index:0}
+html[data-holiday] body[data-view="calendar"] .calendar{position:relative;border:1px solid color-mix(in srgb,var(--palette-accent) 38%,var(--paper));box-shadow:0 4px 24px #152b1d0c}
+html[data-holiday] body[data-view="calendar"] .holiday-frame:not([hidden]){display:block}
+.holiday-frame-top{position:absolute;top:0;left:0;right:0;height:72px;background-image:var(--holiday-art);background-repeat:repeat-x;background-position:center top;background-size:340px 72px}
+.holiday-frame-bottom{position:absolute;bottom:0;left:0;right:0;height:5px;background:repeating-linear-gradient(135deg,var(--holiday-trim) 0 8px,transparent 8px 16px)}
+html[data-holiday="christmas"] .holiday-frame-bottom{background:repeating-linear-gradient(135deg,#9a3544 0 8px,#fff1d3 8px 16px,#2e6948 16px 24px,#fff1d3 24px 32px)}
+html[data-holiday] body[data-view="calendar"] .calendar>.section-head{position:relative;margin-top:62px}
+html[data-holiday] body[data-view="calendar"] .calendar>.desktop-calendar,
+html[data-holiday] body[data-view="calendar"] .calendar>.month-agenda{position:relative;z-index:1}
+html[data-holiday] body:not([data-view="settings"]) #app>header{background:var(--holiday-header);color:#fff7e5;border-bottom:2px solid var(--holiday-trim)}
+html[data-holiday] body:not([data-view="settings"]) #app>header time,
+html[data-holiday] body:not([data-view="settings"]) #app>header .header-actions button{color:#fff7e5}
+html[data-holiday="christmas"]{--holiday-header:#173f30;--holiday-trim:#c4a15a}
+html[data-holiday="halloween"]{--holiday-header:#35213e;--holiday-trim:#d78c41}
+html[data-holiday="valentine"]{--holiday-header:#702e48;--holiday-trim:#dea2b4}
+html[data-holiday="thanksgiving"]{--holiday-header:#62432c;--holiday-trim:#cda15c}
+@media(max-width:760px){
+  .holiday-frame-top{height:58px;background-size:280px 60px}
+  html[data-holiday] body[data-view="calendar"] .calendar>.section-head{margin-top:50px}
+  #holiday-theme-options{gap:8px}
+}
+@media(prefers-reduced-motion:reduce){.appearance-palettes .appearance-choice{transition:none}}
+
+/* Wallpaper and panel materials form one holiday treatment without text textures. */
+html[data-holiday="christmas"]{
+  --holiday-backdrop:#123b30;--holiday-backdrop-dark:#0b241e;
+  --holiday-panel:#f8f1dc;--holiday-panel-ink:#243b2e;--holiday-panel-muted:#586a55;
+  --holiday-panel-line:#d9c695;--holiday-panel-soft:#eee3c6;--holiday-control:#fffbef;
+  --holiday-dark-panel:#1b2d27;--holiday-dark-line:#66724e;
+}
+html[data-holiday="halloween"]{
+  --holiday-backdrop:#302039;--holiday-backdrop-dark:#1c1423;
+  --holiday-panel:#f8eedf;--holiday-panel-ink:#3c2c40;--holiday-panel-muted:#73596c;
+  --holiday-panel-line:#d8b88b;--holiday-panel-soft:#eedcc6;--holiday-control:#fff9ef;
+  --holiday-dark-panel:#2b2233;--holiday-dark-line:#78614f;
+}
+html[data-holiday="valentine"]{
+  --holiday-backdrop:#622c42;--holiday-backdrop-dark:#371b2a;
+  --holiday-panel:#fff0ed;--holiday-panel-ink:#522f3e;--holiday-panel-muted:#7a5363;
+  --holiday-panel-line:#dfb3b5;--holiday-panel-soft:#f3dce0;--holiday-control:#fff8f5;
+  --holiday-dark-panel:#31232d;--holiday-dark-line:#86616d;
+}
+html[data-holiday="thanksgiving"]{
+  --holiday-backdrop:#583e2c;--holiday-backdrop-dark:#30241b;
+  --holiday-panel:#fbf0dc;--holiday-panel-ink:#483628;--holiday-panel-muted:#6e5c42;
+  --holiday-panel-line:#d4b583;--holiday-panel-soft:#efe0bf;--holiday-control:#fff9ee;
+  --holiday-dark-panel:#2e2821;--holiday-dark-line:#80704f;
+}
+html[data-holiday] body:not([data-view="settings"]){
+  --paper:var(--holiday-panel);--ink:var(--holiday-panel-ink);--muted:var(--holiday-panel-muted);
+  --line:var(--holiday-panel-line);--bg:var(--holiday-panel-soft);--control:var(--holiday-control);
+  background-color:var(--holiday-backdrop);
+  background-image:var(--holiday-wallpaper);
+  background-size:192px 192px;
+}
+html[data-holiday] body:not([data-view="settings"]) #app>.layout,
+html[data-holiday] body:not([data-view="settings"]) #app .layout{background:transparent}
+html[data-holiday] body:not([data-view="settings"]) #app .card{
+  background:var(--paper);background-image:none;
+  border:1px solid var(--holiday-trim);
+  box-shadow:inset 0 0 0 3px var(--paper),inset 0 0 0 4px var(--line),0 3px 12px #0003;
+}
+html[data-holiday] body:not([data-view="settings"]) #app .card h2,
+html[data-holiday] body:not([data-view="settings"]) #month-title{
+  font-family:Georgia,"Times New Roman",serif;
+  font-weight:600;
+}
+html[data-holiday] body:not([data-view="settings"]) #app>nav{
+  background:var(--holiday-header);
+  border-color:var(--holiday-trim);
+}
+html[data-holiday] body:not([data-view="settings"]) #app>nav button{color:#e9ddc5}
+html[data-holiday] body:not([data-view="settings"]) #app>nav button.active{
+  color:#ffdf96;background:#ffffff12;
+}
+html[data-holiday] body:not([data-view="settings"]) #app #appearance-menu-button,
+html[data-holiday] body:not([data-view="settings"]) #app #theme-toggle,
+html[data-holiday] body:not([data-view="settings"]) #app #menu-button{color:#e9ddc5}
+html[data-holiday] body:not([data-view="settings"]) #app>header{
+  background-color:var(--holiday-header);
+  background-image:var(--holiday-wallpaper);
+  background-size:192px 192px;
+}
+html[data-holiday] body:not([data-view="settings"]) .month-actions button{
+  background:var(--control);border-color:var(--line);border-radius:5px;
+}
+html[data-holiday] body:not([data-view="settings"]) .day.today{
+  background:var(--holiday-panel-soft);
+}
+/* Dark mode retains the wallpaper and holiday identity instead of removing them. */
+html.display-dim[data-holiday] body:not([data-view="settings"]){
+  --paper:var(--holiday-dark-panel);--ink:#f4ecd9;--muted:#c7bda9;
+  --line:var(--holiday-dark-line);--bg:color-mix(in srgb,var(--holiday-dark-panel) 85%,black);
+  --control:color-mix(in srgb,var(--holiday-dark-panel) 85%,white);
+  background-color:var(--holiday-backdrop-dark);
+}
+html.display-dim[data-holiday] body:not([data-view="settings"]) .day.today{
+  background:color-mix(in srgb,var(--holiday-dark-panel) 82%,var(--holiday-trim));
+}
+/* Previews show the same wallpaper behind each illustrated frame. */
+.holiday-preview-art{
+  background-color:var(--holiday-backdrop);
+  background-image:var(--holiday-art),var(--holiday-wallpaper);
+  background-size:280px 60px,144px 144px;
+}
+.palette-christmas .holiday-preview-art{--holiday-backdrop:#123b30}
+.palette-halloween .holiday-preview-art{--holiday-backdrop:#302039}
+.palette-valentine .holiday-preview-art{--holiday-backdrop:#622c42}
+.palette-thanksgiving .holiday-preview-art{--holiday-backdrop:#583e2c}
+
+/* Christmas variants remain separate device choices, with shared solid panels. */
+html[data-theme="christmas-photo"],body[data-theme="christmas-photo"]{
+  --palette-accent:#286b61;--green:#25564b;--accent:#286b61;
+  --bg:#f1eadc;--paper:#fffaf0;--ink:#34392f;--line:#dccb9e;
+  --mint:#e5ecdf;--blue:#e2eee7;--sand:#f3e6cc;--danger:#a33b32;
+  --control:#fffaf0;--primary-bg:#25564b;
+}
+.palette-christmas-photo{--palette-bg:#f1eadc;--palette-surface:#fffaf0;--palette-ink:#34392f;--palette-accent:#286b61}
+html[data-holiday-variant="christmas-photo"]{
+  --holiday-backdrop:#3f3025;--holiday-backdrop-dark:#241e17;
+  --holiday-header:#403426;--holiday-trim:#d9b46c;
+  --holiday-panel:#faf0d9;--holiday-panel-soft:#eee0bf;
+}
+html[data-holiday-variant="christmas-photo"] body:not([data-view="settings"]){
+  background-image:linear-gradient(#2a271e75,#25251d94),url('/christmas-ornaments.webp');
+  background-size:cover;
+  background-position:center top;
+  background-repeat:no-repeat;
+}
+html.display-dim[data-holiday-variant="christmas-photo"] body:not([data-view="settings"]){
+  background-image:linear-gradient(#121b19ad,#121713cc),url('/christmas-ornaments.webp');
+}
+.palette-christmas-photo .holiday-preview-art{
+  background-image:linear-gradient(#34281955,#34281955),url('/christmas-ornaments.webp');
+  background-size:cover;
+  background-position:center 22%;
+}
+html[data-holiday-variant="christmas-photo"] .holiday-frame-bottom{
+  background:linear-gradient(90deg,#9e783d,#e6cc8f,#9e783d);
+  height:3px;
+}
+html[data-holiday-variant="christmas-photo"] body:not([data-view="settings"]) #app>header{
+  background-image:linear-gradient(#403426e6,#403426e6),url('/christmas-ornaments.webp');
+  background-size:cover;
+}
