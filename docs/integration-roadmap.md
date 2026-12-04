@@ -32,7 +32,9 @@ Keep one settings tab for each independently configured household concern:
   copies of widgets from the Settings page. Its adult-only editing connection
   keeps drafts inside the frame until the parent explicitly saves through the
   existing API. Readable move controls and settings popovers remain outside the
-  scaled frame. Frame loading failures can be cancelled and retried.
+  scaled frame. The frame reports ready only after Home loads its asynchronous
+  widgets, including token balances. Frame loading failures can be cancelled and
+  retried.
 - **Calendars**: saved private or public iCal feeds, Google calendars, account connections, and the week-start preference.
 - **Routines**: household start times for Morning, Afternoon, and Bedtime.
 - **Weather**: forecast visibility, location, units, day count, refresh interval, display choices, and one saved key per provider.

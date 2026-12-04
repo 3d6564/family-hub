@@ -47,7 +47,7 @@ function escapeAttribute(value){return escape(value).replaceAll('"','&quot;').re
 
 async function load(){
   const setup=await fetch('/api/setup').then(response=>response.ok?response.json():null).catch(()=>null);if(setup?.needsSetup)return showSetup();setupMode=false;
-  try{me=await api('/api/me');stopDisplayPairing();$('#display-pair').hidden=true;$('#auth').hidden=true;$('#app').hidden=false;if(me.device||me.screenId)reportScreen();$('#home-name').textContent=me.household.name.toUpperCase();$('#identity').textContent=me.user?`${me.user.name} · ${me.user.role}`:`${me.device} · paired display`;document.body.classList.toggle('is-adult',me.user?.role==='adult');$$('.adult-only').forEach(e=>e.hidden=me.user?.role!=='adult');$$('.user-only').forEach(e=>e.hidden=!me.user);$('#menu-button').hidden=false;$('#menu-button [data-account-label]').textContent=me.user?'Settings':'Admin sign in';members=[];fillMembers();await Promise.all([refresh(),renderCalendar(),loadSettings()]);openView(location.hash.slice(1)||'home');connectEvents();
+  try{me=await api('/api/me');stopDisplayPairing();$('#display-pair').hidden=true;$('#auth').hidden=true;$('#app').hidden=false;if(me.device||me.screenId)reportScreen();$('#home-name').textContent=me.household.name.toUpperCase();$('#identity').textContent=me.user?`${me.user.name} · ${me.user.role}`:`${me.device} · paired display`;document.body.classList.toggle('is-adult',me.user?.role==='adult');$$('.adult-only').forEach(e=>e.hidden=me.user?.role!=='adult');$$('.user-only').forEach(e=>e.hidden=!me.user);$('#menu-button').hidden=false;$('#menu-button [data-account-label]').textContent=me.user?'Settings':'Admin sign in';members=[];fillMembers();await Promise.all([refresh(),renderCalendar(),loadSettings()]);const widgetsReady=openView(location.hash.slice(1)||'home');connectEvents();await widgetsReady;
   }catch(error){if(!$('#app').hidden)toast(error.message)}
 }
 async function refresh(){dashboard=await api('/api/dashboard');await dashboardLayout.sync(me);if(dashboard.dim&&me?.household)Object.assign(me.household,{dimEnabled:dashboard.dim.enabled,dimStart:dashboard.dim.start,dimEnd:dashboard.dim.end,timezone:dashboard.dim.timezone,theme:dashboard.dim.theme,displayTitle:dashboard.dim.displayTitle,tokenBoardEnabled:dashboard.dim.tokenBoardEnabled,routineMorningStart:dashboard.dim.routineMorningStart,routineAfternoonStart:dashboard.dim.routineAfternoonStart,routineBedtimeStart:dashboard.dim.routineBedtimeStart});updateHouseholdTitle();renderTasks();renderPlans();renderWeather();if(document.body.dataset.view==='tokens')await renderTokens();await renderTokenBoard();applyDim()}
@@ -424,6 +424,7 @@ function activateSettingsTab(id) {
   if (id === 'screens') { requestAnimationFrame(sizeScreenPreviews); refreshScreenViewports(); }
   return true;
 }
+/** Switch views immediately and return pending widget rendering so startup can await availability. */
 function openView(name) {
   if (name === 'plans' || !['home', 'calendar', 'chores', 'routines', 'settings', 'tokens', 'lists'].includes(name)) name = 'home';
   if (!dashboardLayout.guardView(name)) { location.hash = document.body.dataset.view || 'home'; return; }
@@ -435,7 +436,9 @@ function openView(name) {
   $$('[data-nav]').forEach(button => { const active = button.dataset.nav === name; button.classList.toggle('active', active); if (active) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current'); });
   if (name === 'settings' && me.user?.role === 'adult') { setupDisplayTitleSetting(); setupRoutineScheduleSetting(); setupSettingsTabs(); addRoutineSettingsTab(); setupTokenBoardSetting(); setupScreensSettings(); listsView.settings(); setupSettingsPresentation(); settingsForms.watch(settingsRoot()); }
   if (name === 'lists') listsView.refresh();
-  if (name === 'tokens') renderTokens(); if (name === 'home') renderTokenBoard(); if (dashboard) renderWeather(); location.hash = name; kioskInput.viewChanged();
+  const widgetsReady = name === 'tokens' ? renderTokens() : name === 'home' ? renderTokenBoard() : undefined;
+  if (dashboard) renderWeather(); location.hash = name; kioskInput.viewChanged();
+  return widgetsReady;
 }
 let stream;async function refreshCalendar(){me=await api('/api/me');await renderCalendar()}function connectEvents(){stream?.close();stream=new EventSource('/api/events/stream');for(const name of ['tasks','dashboard'])stream.addEventListener(name,refresh);stream.addEventListener('layout',()=>{dashboardLayout.sync(me);refreshScreenViewports()});stream.addEventListener('open',refreshScreenViewports);stream.addEventListener('calendar',refreshCalendar);stream.addEventListener('lists',()=>{if(document.body.dataset.view==='lists')listsView.refresh()})}
 

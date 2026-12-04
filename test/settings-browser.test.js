@@ -29,6 +29,7 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
   let displayMode = false, failListSave = false, listStale = false;
   let routineDone = false, choreDone = false, dashboardReads = 0, routineToggles = 0, choreToggles = 0, holdTaskToggle = null;
   let dashboardWeather = null;
+  let tokenPeople = [], holdTokens, failTokensLoad = false, editorTokenReads = 0, editorStreams = 0;
   let savedScreenLayout = null, failLayoutSave = false, pairedScreenId = null, failScreenMetricsLoad = false;
   let screenMetricsFailures = 0;
   let failEditablePreview = false;
@@ -53,7 +54,7 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
   let screens = [{ id: 3, device_name: 'Sample screen', last_seen_at: '2026-10-25 12:00:00', screen_width: 1280, screen_height: 720, viewport_width: 1280, viewport_height: 720, pixel_ratio: 1 }];
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost'), route = url.pathname;
-    if (route === '/api/events/stream') { eventStreams.add(res); if (req.headers.referer?.includes('layout-display=1')) layoutDisplayConnected = true; req.on('close', () => eventStreams.delete(res)); res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write('event: ready\ndata: {}\n\n'); return; }
+    if (route === '/api/events/stream') { eventStreams.add(res); if (req.headers.referer?.includes('layoutEditor=1')) editorStreams += 1; if (req.headers.referer?.includes('layout-display=1')) layoutDisplayConnected = true; req.on('close', () => eventStreams.delete(res)); res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write('event: ready\ndata: {}\n\n'); return; }
     const json = (body, code = 200) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
     let body = {};
     if (['POST', 'PUT', 'PATCH'].includes(req.method)) { let text = ''; for await (const chunk of req) text += chunk; body = JSON.parse(text || '{}'); }
@@ -64,7 +65,11 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     if (route === '/api/dashboard') dashboardReads += 1;
     if (route === '/api/dashboard') return failDashboardLoad ? json({ error: 'Sample dashboard unavailable.' }, 503) : json({ today: '2026-10-25', routines: [{ id: 1, title: 'Read together', child_id: 2, child_name: 'Sample child', period: 'bedtime', completed: routineDone }], chores: [{ id: 1, title: 'Set the table', assignee_name: 'Sample child', reward_quarters: 2, completed: choreDone }], plans: [], weather: dashboardWeather });
     if (route === '/api/calendar/events') return json({ events: [], errors: [] });
-    if (route === '/api/tokens') return json({ people: [] });
+    if (route === '/api/tokens') {
+      if (req.headers.referer?.includes('layoutEditor=1')) editorTokenReads += 1;
+      if (holdTokens && req.headers.referer?.includes('layoutEditor=1')) await holdTokens;
+      return failTokensLoad ? json({ error: 'Sample balances unavailable.' }, 503) : json({ people: tokenPeople });
+    }
     if (route === '/api/routines' && req.method === 'GET') return json([{ id: 1, title: 'Read together', child_ids: [2], child_names: 'Sample child', days: '0,1,2,3,4,5,6', period: 'morning' }]);
     if (route === '/api/chores' && req.method === 'GET') return json([{ id: 1, title: 'Set the table', assignee_id: 2, assignee_name: 'Sample child', recurrence: 'scheduled', days: '1,2,3,4,5', reward_quarters: 2 }]);
     if (/^\/api\/routines\/\d+\/toggle$/.test(route)) { routineToggles += 1; if (holdTaskToggle) await holdTaskToggle; if (failTaskToggle) return json({ error: 'Sample completion failure.' }, 502); routineDone = !routineDone; emitEvent('tasks'); return json({ completed: routineDone }); }
@@ -1284,6 +1289,51 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     await click('#appearance-menu-button');
     await click('#theme-household-default');
     await click('#appearance-close');
+  });
+  await t.test('remote editing waits for asynchronous token availability before freezing widget controls', async () => {
+    household.tokenBoardEnabled = true;
+    screens = [{ id: 3, device_name: 'Sample wall', viewport_width: 1280, viewport_height: 720, pixel_ratio: 1 }];
+    await click('#menu-button');
+    await tab('screens');
+    await until(() => evaluate('!!document.querySelector("[data-edit-screen-layout]")'));
+    try {
+      for (const state of ['balances', 'empty', 'failed']) {
+        tokenPeople = state === 'balances' ? [{ id: 2, name: 'Sample child', total: '1.00', available: '1.00', availableQuarters: 4 }] : [];
+        failTokensLoad = state === 'failed';
+        let release;
+        holdTokens = new Promise(resolve => { release = resolve; });
+        try {
+          const readsBefore = editorTokenReads, streamsBefore = editorStreams;
+          await click('[data-edit-screen-layout]');
+          await until(() => editorTokenReads > readsBefore);
+          // Live updates must connect while Home's balance request is still pending.
+          await until(() => editorStreams > streamsBefore);
+          // Give a premature readiness signal time to enable Save before checking it.
+          await new Promise(resolve => setTimeout(resolve, 300));
+          assert.equal(await evaluate('document.querySelector("[data-remote-layout-save]").disabled'), true, 'Do not enable editing while Home widgets are still loading');
+        } finally { holdTokens = undefined; release(); }
+        await until(() => evaluate('document.querySelector("#remote-dashboard-layout select")?.disabled===false'));
+        const tokens = await editorEvaluate('(()=>{const node=document.querySelector("#token-board");return {hidden:node.hidden,omitted:node.dataset.editorOmitted,display:getComputedStyle(node).display,rows:node.querySelectorAll(".token-board-row").length}})()');
+        const unavailable = state !== 'balances';
+        assert.equal(tokens.hidden, unavailable);
+        assert.equal(tokens.omitted, String(unavailable));
+        assert.equal(tokens.display === 'none', unavailable);
+        assert.equal(tokens.rows, unavailable ? 0 : 1);
+        assert.equal(await evaluate('document.querySelector("[data-widget-restore=tokens]").disabled'), unavailable, 'Loaded balances must be available for editing');
+        if (!unavailable) {
+          await editorClick('[data-widget=tokens] .widget-settings-toggle');
+          await evaluate('(()=>{const height=document.querySelector(".widget-settings-popover [data-grid-size=h]");height.value="3";height.dispatchEvent(new Event("change",{bubbles:true}))})()');
+          assert.equal(await editorEvaluate('document.querySelector("[data-widget=tokens]").dataset.position.split(",")[3]'), '3', 'Loaded token balances can be resized, not only displayed');
+        }
+        assert.equal(savedScreenLayout, null, 'Loading balances never saves a layout');
+        await click('.screen-layout-workspace [aria-label="Cancel layout changes"]');
+      }
+    } finally {
+      // Restore shared test state and close any open editor so a failure cannot leak into later tests.
+      tokenPeople = []; failTokensLoad = false; household.tokenBoardEnabled = false;
+      await evaluate('document.querySelector(\'.screen-layout-workspace [aria-label="Cancel layout changes"]\')?.click()');
+      await click('[data-nav=home]');
+    }
   });
   await t.test('remote calendar samples keep themed ornaments bounded and calendar dates visible', async () => {
     screens = [{ id: 3, device_name: 'Sample wall', viewport_width: 1280, viewport_height: 720, pixel_ratio: 1 }];

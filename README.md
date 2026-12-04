@@ -141,7 +141,8 @@ including its centered width, theme, current weather, text size, and spacing.
 It does not stretch copied widgets across the canvas. Draft changes update
 that isolated page before Save without changing the registered preview or the
 admin browser's presentation. Move controls and settings popups stay readable
-outside the scaled preview.
+outside the scaled preview. The editor opens after Home finishes loading its
+widgets, so enabled token balances appear and can be edited from the start.
 Previews use the paired browser's reported viewport in CSS pixels, not its
 physical display resolution. Resizing that browser updates the thumbnail and
 an open editor without discarding draft changes. Adult sign-in on the paired
