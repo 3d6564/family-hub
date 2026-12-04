@@ -6,6 +6,7 @@ import { createKioskInput } from './kiosk-input.js';
 import { createCalendarSettings } from './calendar-settings.js';
 import { createActivityForms } from './activity-forms.js';
 import { holidayThemes, setupHolidayDecoration, setupAppearanceTabs } from './holiday-theme.js';
+import { setupDashboardLayout } from './dashboard-layout.js';
 const $=(s,p=document)=>p.querySelector(s), $$=(s,p=document)=>[...p.querySelectorAll(s)];
 let me, dashboard, members=[], routineCatalog=[], choreCatalog=[], calendarEvents=[], weatherKeys={}, deploymentVersion, cursor=new Date(), openEvent, pinnedMonth=false, shownDay=new Date().toLocaleDateString('en-CA'), shownRoutinePeriod, setupMode=false;
 let weatherHasKeys = {};
@@ -25,7 +26,7 @@ const kioskInput = createKioskInput({
   enabled: () => !!me?.device && !me.user && !$('#app').hidden,
   active: () => document.body.dataset.view === 'lists',
   busy: listsView.isBusy,
-  onIdle: () => openView('calendar'),
+  onIdle: () => openView('home'),
 });
 const editableSettings = form => !settingsForms.dirty(form) && !settingsForms.busy(form);
 window.addEventListener('beforeunload', event => { if (settingsForms.pending(settingsRoot()).length || settingsRoot().querySelector('[aria-busy="true"]') || activityForms.pending(document).length || document.querySelector('[data-activity-form][aria-busy="true"]')) { event.preventDefault(); event.returnValue = ''; } });
@@ -46,10 +47,10 @@ function escapeAttribute(value){return escape(value).replaceAll('"','&quot;').re
 
 async function load(){
   const setup=await fetch('/api/setup').then(response=>response.ok?response.json():null).catch(()=>null);if(setup?.needsSetup)return showSetup();setupMode=false;
-  try{me=await api('/api/me');stopDisplayPairing();$('#display-pair').hidden=true;$('#auth').hidden=true;$('#app').hidden=false;if(me.device)reportScreen();$('#home-name').textContent=me.household.name.toUpperCase();$('#identity').textContent=me.user?`${me.user.name} · ${me.user.role}`:`${me.device} · paired display`;document.body.classList.toggle('is-adult',me.user?.role==='adult');$$('.adult-only').forEach(e=>e.hidden=me.user?.role!=='adult');$$('.user-only').forEach(e=>e.hidden=!me.user);$('#menu-button').hidden=false;$('#menu-button [data-account-label]').textContent=me.user?'Settings':'Admin sign in';members=[];fillMembers();await Promise.all([refresh(),renderCalendar(),loadSettings()]);openView(location.hash.slice(1)||'calendar');connectEvents();
+  try{me=await api('/api/me');stopDisplayPairing();$('#display-pair').hidden=true;$('#auth').hidden=true;$('#app').hidden=false;if(me.device||me.screenId)reportScreen();$('#home-name').textContent=me.household.name.toUpperCase();$('#identity').textContent=me.user?`${me.user.name} · ${me.user.role}`:`${me.device} · paired display`;document.body.classList.toggle('is-adult',me.user?.role==='adult');$$('.adult-only').forEach(e=>e.hidden=me.user?.role!=='adult');$$('.user-only').forEach(e=>e.hidden=!me.user);$('#menu-button').hidden=false;$('#menu-button [data-account-label]').textContent=me.user?'Settings':'Admin sign in';members=[];fillMembers();await Promise.all([refresh(),renderCalendar(),loadSettings()]);const widgetsReady=openView(location.hash.slice(1)||'home');connectEvents();await widgetsReady;
   }catch(error){if(!$('#app').hidden)toast(error.message)}
 }
-async function refresh(){dashboard=await api('/api/dashboard');if(dashboard.dim&&me?.household)Object.assign(me.household,{dimEnabled:dashboard.dim.enabled,dimStart:dashboard.dim.start,dimEnd:dashboard.dim.end,timezone:dashboard.dim.timezone,theme:dashboard.dim.theme,displayTitle:dashboard.dim.displayTitle,tokenBoardEnabled:dashboard.dim.tokenBoardEnabled,routineMorningStart:dashboard.dim.routineMorningStart,routineAfternoonStart:dashboard.dim.routineAfternoonStart,routineBedtimeStart:dashboard.dim.routineBedtimeStart});updateHouseholdTitle();renderTasks();renderPlans();renderWeather();if(document.body.dataset.view==='tokens')await renderTokens();await renderTokenBoard();applyDim()}
+async function refresh(){dashboard=await api('/api/dashboard');await dashboardLayout.sync(me);if(dashboard.dim&&me?.household)Object.assign(me.household,{dimEnabled:dashboard.dim.enabled,dimStart:dashboard.dim.start,dimEnd:dashboard.dim.end,timezone:dashboard.dim.timezone,theme:dashboard.dim.theme,displayTitle:dashboard.dim.displayTitle,tokenBoardEnabled:dashboard.dim.tokenBoardEnabled,routineMorningStart:dashboard.dim.routineMorningStart,routineAfternoonStart:dashboard.dim.routineAfternoonStart,routineBedtimeStart:dashboard.dim.routineBedtimeStart});updateHouseholdTitle();renderTasks();renderPlans();renderWeather();if(document.body.dataset.view==='tokens')await renderTokens();await renderTokenBoard();applyDim()}
 function fillMembers(){
   for(const select of $$('select[name=childId],select[name=assigneeId]')){const form=select.closest('form');if(activityForms.dirty(form)||activityForms.busy(form))continue;const value=select.value,first=select.name==='assigneeId'?'<option value="">Anyone</option>':'';select.innerHTML=first+members.filter(m=>select.name!=='childId'||m.role==='child').map(m=>`<option value="${m.id}">${escape(m.name)}</option>`).join('');select.value=value}
   const selected=$$('[name=childId]:checked',$('#routine-children')).map(input=>input.value);
@@ -120,7 +121,7 @@ const weatherIcons={
 function weatherIcon(condition){return `<svg class="weather-icon" viewBox="0 0 32 32" aria-hidden="true">${weatherIcons[condition]||weatherIcons.unknown}</svg>`}
 function stashWeatherKey(){const form=$('#weather-form');if(form?.dataset.activeProvider){const value=form.elements.weatherApiKey.value;if(value)weatherKeys[form.dataset.activeProvider]=value;else delete weatherKeys[form.dataset.activeProvider]}}
 function showWeatherProvider(provider){const form=$('#weather-form');if(!form)return;stashWeatherKey();form.dataset.activeProvider=provider;form.elements.weatherProvider.value=provider;form.elements.weatherApiKey.value=weatherKeys[provider]||'';form.elements.weatherApiKey.placeholder=weatherHasKeys[provider]?'Saved key · leave blank to keep':'Enter API key';form.elements.weatherApiKey.type='password';form.elements.revealWeatherKey.checked=false;const notes={openweathermap:'OpenWeatherMap needs an API key. Up to 5 forecast days.', 'open-meteo':'Open-Meteo works without an API key. Up to 7 forecast days.', weatherapi:'WeatherAPI.com needs an API key. Forecast days depend on your plan.', pirateweather:'Pirate Weather needs an API key. Up to 7 forecast days.'};const note=$('#weather-provider-note');if(note)note.textContent=`${notes[provider]||''} ${weatherHasKeys[provider]?'A key is saved.':'No key is saved.'} Saved keys are not sent to this browser. Enter a replacement only when changing it.`}
-function renderWeather(){const card=$('#weather-card'),weather=dashboard?.weather,show=document.body.dataset.view==='calendar'&&weather?.days?.length;if(!card)return;card.hidden=!show;if(!show)return;const flags=weather.show||{},now=weather.current,nowEl=$('#weather-now');$('#weather-place').textContent=weather.place||'';const nowParts=[];if(flags.current&&now)nowParts.push(`<strong>${now.temperature??'–'}°</strong>`);if(flags.feels&&now&&Number.isFinite(now.feelsLike))nowParts.push(`<small>Feels ${now.feelsLike}°</small>`);if(nowEl){nowEl.hidden=!nowParts.length;paintMarkup(nowEl,nowParts.join(''))}$('#weather-days').style.gridTemplateColumns=`repeat(${weather.days.length},minmax(0,1fr))`;paintMarkup($('#weather-days'),weather.days.map(day=>{const extra=[];if(flags.precip)extra.push(`<small class="weather-extra">Rain ${day.precip??'–'}%</small>`);if(flags.wind)extra.push(`<small class="weather-extra">${day.wind??'–'} ${escape(weather.windUnit||'mph')}</small>`);if(flags.humidity)extra.push(`<small class="weather-extra">Hum ${day.humidity??'–'}%</small>`);return `<div class="weather-day"><span>${escape(day.label)}</span>${weatherIcon(day.condition)}<strong>${day.high??'–'}°</strong><small>${day.low??'–'}°</small>${extra.join('')}</div>`}).join(''))}
+function renderWeather(){const card=$('#weather-card'),weather=dashboard?.weather,show=document.body.dataset.view==='home'&&weather?.days?.length;if(!card)return;card.hidden=!show;if(!show)return;const flags=weather.show||{},now=weather.current,nowEl=$('#weather-now');$('#weather-place').textContent=weather.place||'';const nowParts=[];if(flags.current&&now)nowParts.push(`<strong>${now.temperature??'–'}°</strong>`);if(flags.feels&&now&&Number.isFinite(now.feelsLike))nowParts.push(`<small>Feels ${now.feelsLike}°</small>`);if(nowEl){nowEl.hidden=!nowParts.length;paintMarkup(nowEl,nowParts.join(''))}paintMarkup($('#weather-days'),weather.days.map(day=>{const extra=[];if(flags.precip)extra.push(`<small class="weather-extra">Rain ${day.precip??'–'}%</small>`);if(flags.wind)extra.push(`<small class="weather-extra">${day.wind??'–'} ${escape(weather.windUnit||'mph')}</small>`);if(flags.humidity)extra.push(`<small class="weather-extra">Hum ${day.humidity??'–'}%</small>`);return `<div class="weather-day"><span>${escape(day.label)}</span>${weatherIcon(day.condition)}<strong>${day.high??'–'}°</strong><small>${day.low??'–'}°</small>${extra.join('')}</div>`}).join(''))}
 
 function monthRange(){const start=new Date(cursor.getFullYear(),cursor.getMonth(),1),end=new Date(cursor.getFullYear(),cursor.getMonth()+1,1);return{start,end}}
 async function renderCalendar(){
@@ -210,12 +211,47 @@ function screenPreview(device,refreshKey){
   const width=device.viewport_width||device.screen_width,height=device.viewport_height||device.screen_height;
   const seen=device.last_seen_at?new Date(`${device.last_seen_at}Z`).toLocaleString():'Not reported';
   const resolution=device.screen_width&&device.screen_height?`${device.screen_width} × ${device.screen_height}`:'Not reported',viewport=device.viewport_width&&device.viewport_height?`${device.viewport_width} × ${device.viewport_height}`:'Not reported';
-  const preview=width&&height?`<div class="screen-preview" data-preview-width="${width}" data-preview-height="${height}"><iframe src="/?preview=1&refresh=${refreshKey}#calendar" title="${escapeAttribute(device.device_name)} layout preview" tabindex="-1"></iframe></div>`:'<p class="muted">Open Family Hub on this display to register its resolution.</p>';
+  const preview=width&&height?`<div class="screen-preview" data-preview-width="${width}" data-preview-height="${height}"><iframe data-preview-screen="${device.id}" src="/?preview=1&screen=${device.id}&refresh=${refreshKey}#home" title="${escapeAttribute(device.device_name)} layout preview" tabindex="-1"></iframe></div>`:'<p class="muted">Open Family Hub on this display to register its resolution.</p>';
   return `${preview}<dl class="screen-details"><div><dt>Resolution</dt><dd>${resolution}</dd></div><div><dt>Layout viewport</dt><dd>${viewport}</dd></div><div><dt>Scale</dt><dd>${Number(device.pixel_ratio||1).toFixed(2)}×</dd></div><div><dt>Last seen</dt><dd>${escape(seen)}</dd></div></dl>`;
 }
 function sizeScreenPreviews(){for(const preview of $$('.screen-preview')){const width=+preview.dataset.previewWidth,height=+preview.dataset.previewHeight,frame=$('iframe',preview);if(!width||!height||!frame||!preview.clientWidth||!preview.clientHeight)continue;const scale=Math.min(preview.clientWidth/width,preview.clientHeight/height);frame.style.width=`${width}px`;frame.style.height=`${height}px`;frame.style.transform=`translate(${(preview.clientWidth-width*scale)/2}px,${(preview.clientHeight-height*scale)/2}px) scale(${scale})`}}
+/** Compare reported dimensions without reloading previews for last-seen-only changes. */
+function screenViewportKey(device) {
+  return ['screen_width', 'screen_height', 'viewport_width', 'viewport_height', 'pixel_ratio'].map(key => device[key] || 0).join(':');
+}
+let screenViewportRefresh = null, screenViewportRefreshAgain = false;
+/** Refresh screen dimensions in place so live reports cannot discard an editor draft. */
+async function refreshScreenViewports() {
+  if (me?.user?.role !== 'adult' || document.body.dataset.view !== 'settings' || $('.settings-grid')?.dataset.settingsTab !== 'screens') return;
+  screenViewportRefreshAgain = true;
+  if (screenViewportRefresh) return screenViewportRefresh;
+  screenViewportRefresh = (async () => {
+    try {
+      do {
+        screenViewportRefreshAgain = false;
+        const devices = await api('/api/devices');
+        for (const device of devices) {
+          const content = $(`[data-screen-metrics="${device.id}"]`);
+          const key = screenViewportKey(device);
+          if (content && content.dataset.metricsKey !== key) {
+            content.innerHTML = screenPreview(device, Date.now());
+            content.dataset.metricsKey = key;
+          }
+        }
+        dashboardLayout.screenViewports(devices);
+        sizeScreenPreviews();
+      } while (screenViewportRefreshAgain);
+      return true;
+    } catch {
+      // Keep the last preview dimensions and the open draft when reports cannot be refreshed.
+      return false;
+    } finally { screenViewportRefresh = null; }
+  })();
+  return screenViewportRefresh;
+}
 async function setupScreensSettings() {
   if (me.user?.role !== 'adult') return;
+  if (dashboardLayout.remoteEditing()) return;
   const grid = $('.settings-grid'), tabs = $('#settings-tabs'); if (!grid || !tabs) return;
   let panel = $('#settings-panel-screens');
   if (!panel) {
@@ -234,9 +270,10 @@ async function setupScreensSettings() {
   const list = $('.screen-list', panel); settingsLoadNotice('screens', list, 'Loading…');
   try {
     const devices = await api('/api/devices'), refreshKey = Date.now();
+    if (dashboardLayout.remoteEditing()) return;
     const form=$('#screen-pair-form');
     if(editableSettings(form)){form.elements.reconnectId.innerHTML='<option value="">Add a new screen</option>'+devices.map(device=>`<option value="${device.id}">Reconnect ${escape(device.device_name)}</option>`).join('');syncScreenPairMode();settingsForms.mark(form)}
-    list.innerHTML = devices.map(device => `<article class="screen-card"><div class="screen-card-heading"><h4>${escape(device.device_name)}</h4><button type="button" data-refresh-screen aria-label="Refresh ${escapeAttribute(device.device_name)} layout preview">↻</button></div>${screenPreview(device, refreshKey)}<div class="screen-card-actions"><button type="button" data-reconnect-screen="${device.id}" aria-label="Reconnect ${escapeAttribute(device.device_name)}">Reconnect</button><button type="button" data-device="${device.id}" data-name="${escapeAttribute(device.device_name)}">Revoke screen access</button></div></article>`).join('') || empty('No paired screens yet.');
+    list.innerHTML = devices.map(device => `<article class="screen-card"><div class="screen-card-heading"><h4>${escape(device.device_name)}</h4><button type="button" data-refresh-screen aria-label="Refresh ${escapeAttribute(device.device_name)} layout preview">↻</button></div><div data-screen-metrics="${device.id}" data-metrics-key="${screenViewportKey(device)}">${screenPreview(device, refreshKey)}</div><div class="screen-card-actions"><button type="button" data-edit-screen-layout="${device.id}" data-screen-name="${escapeAttribute(device.device_name)}">Edit layout</button><button type="button" data-reconnect-screen="${device.id}" aria-label="Reconnect ${escapeAttribute(device.device_name)}">Reconnect</button><button type="button" data-device="${device.id}" data-name="${escapeAttribute(device.device_name)}">Revoke screen access</button></div></article>`).join('') || empty('No paired screens yet.');
     settingsLoadNotice('screens', list); requestAnimationFrame(sizeScreenPreviews);
   } catch { settingsLoadNotice('screens', list, 'Screens could not load. Check the connection and retry.'); }
 }
@@ -378,16 +415,19 @@ function setupAccessGroups() {
   danger.append($('#backup-restore'), $('#backup-file')); panel.append(danger);
 }
 function activateSettingsTab(id) {
+  if (id !== 'screens' && dashboardLayout.remoteEditing() && !dashboardLayout.guardView('home')) return false;
   const grid = $('.settings-grid'); if (!grid) return false;
   const current = grid.dataset.settingsTab;
   if (current && current !== id && !settingsForms.guard($(`[data-settings-category="${current}"]`))) return false;
   grid.dataset.settingsTab = id;
   $$('[data-settings-tab]').forEach(button => { const active = button.dataset.settingsTab === id; button.classList.toggle('active', active); button.setAttribute('aria-selected', String(active)); button.tabIndex = active ? 0 : -1; });
-  if (id === 'screens') requestAnimationFrame(sizeScreenPreviews);
+  if (id === 'screens') { requestAnimationFrame(sizeScreenPreviews); refreshScreenViewports(); }
   return true;
 }
+/** Switch views immediately and return pending widget rendering so startup can await availability. */
 function openView(name) {
-  if (name === 'plans' || !['calendar', 'chores', 'routines', 'settings', 'tokens', 'lists'].includes(name)) name = 'calendar';
+  if (name === 'plans' || !['home', 'calendar', 'chores', 'routines', 'settings', 'tokens', 'lists'].includes(name)) name = 'home';
+  if (!dashboardLayout.guardView(name)) { location.hash = document.body.dataset.view || 'home'; return; }
   if (document.body.dataset.view === 'settings' && name !== 'settings' && !settingsForms.guard(settingsRoot())) { location.hash = 'settings'; return; }
   const currentView = document.body.dataset.view;
   if (currentView && currentView !== name && !activityForms.guard(document)) { location.hash = currentView; return; }
@@ -396,9 +436,11 @@ function openView(name) {
   $$('[data-nav]').forEach(button => { const active = button.dataset.nav === name; button.classList.toggle('active', active); if (active) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current'); });
   if (name === 'settings' && me.user?.role === 'adult') { setupDisplayTitleSetting(); setupRoutineScheduleSetting(); setupSettingsTabs(); addRoutineSettingsTab(); setupTokenBoardSetting(); setupScreensSettings(); listsView.settings(); setupSettingsPresentation(); settingsForms.watch(settingsRoot()); }
   if (name === 'lists') listsView.refresh();
-  if (name === 'tokens') renderTokens(); if (name === 'calendar') renderTokenBoard(); if (dashboard) renderWeather(); location.hash = name; kioskInput.viewChanged();
+  const widgetsReady = name === 'tokens' ? renderTokens() : name === 'home' ? renderTokenBoard() : undefined;
+  if (dashboard) renderWeather(); location.hash = name; kioskInput.viewChanged();
+  return widgetsReady;
 }
-let stream;async function refreshCalendar(){me=await api('/api/me');await renderCalendar()}function connectEvents(){stream?.close();stream=new EventSource('/api/events/stream');for(const name of ['tasks','dashboard'])stream.addEventListener(name,refresh);stream.addEventListener('calendar',refreshCalendar);stream.addEventListener('lists',()=>{if(document.body.dataset.view==='lists')listsView.refresh()})}
+let stream;async function refreshCalendar(){me=await api('/api/me');await renderCalendar()}function connectEvents(){stream?.close();stream=new EventSource('/api/events/stream');for(const name of ['tasks','dashboard'])stream.addEventListener(name,refresh);stream.addEventListener('layout',()=>{dashboardLayout.sync(me);refreshScreenViewports()});stream.addEventListener('open',refreshScreenViewports);stream.addEventListener('calendar',refreshCalendar);stream.addEventListener('lists',()=>{if(document.body.dataset.view==='lists')listsView.refresh()})}
 
 $('#login-form').onsubmit=async e=>{e.preventDefault();try{await api('/api/login',{method:'POST',body:JSON.stringify(formJson(e.target))});$('#auth-error').textContent='';await load()}catch(error){$('#auth-error').textContent=error.message}};
 document.addEventListener('change',async e=>{
@@ -449,12 +491,13 @@ document.addEventListener('click',async e=>{
   if(button){
     if(button.disabled)return;
     const screen=!!button.dataset.device,root=button.closest('.screen-card,.feed-order-row');
+    if(screen&&dashboardLayout.remoteEditing()&&!dashboardLayout.guardView('home'))return;
     if(!confirm(screen?`Revoke access for “${button.dataset.name}”? This screen will need approval to reconnect.`:`Delete calendar “${button.dataset.name}”? Its events will leave Family Hub. The source calendar is unchanged.`)||!settingsForms.guard(root))return;
     await settingsAction(button,async()=>{await api(screen?`/api/devices/${button.dataset.device}`:`/api/calendar/feeds/${button.dataset.deleteFeed}`,{method:'DELETE'});if(screen)await setupScreensSettings();else{await renderCalendar();await loadSettings(['feeds'])}});return;
   }
   try{const eventButton=e.target.closest('[data-event]');if(eventButton)showEvent(calendarEvents[+eventButton.dataset.event]);if(e.target.hasAttribute('data-remove-plan'))e.target.parentElement.remove();const nav=e.target.closest('[data-nav]');if(nav)openView(nav.dataset.nav)}catch(error){toast(error.message)}
 });
-document.addEventListener('click',async e=>{const button=e.target.closest('[data-refresh-screen]');if(!button)return;button.disabled=true;try{await setupScreensSettings();toast('Screen preview refreshed.')}catch(error){toast(error.message)}finally{button.disabled=false}});
+document.addEventListener('click',async e=>{const button=e.target.closest('[data-refresh-screen]');if(!button)return;button.disabled=true;try{if(dashboardLayout.remoteEditing()){if(await refreshScreenViewports()===false){toast('Screen dimensions could not refresh. Check the connection and retry.');return}}else await setupScreensSettings();toast('Screen preview refreshed.')}catch(error){toast(error.message)}finally{button.disabled=false}});
 document.addEventListener('submit',async e=>{if(!e.target.dataset.memberEdit)return;e.preventDefault();const form=e.target;const saved=await settingsForms.run(form,async()=>{const values=formJson(form);if(!values.email)delete values.email;if(!values.password)delete values.password;await api(`/api/members/${form.dataset.memberEdit}`,{method:'PATCH',body:JSON.stringify(values)});form.elements.email.value='';form.elements.password.value=''});if(saved)await reloadMembers(form.dataset.memberEdit)});
 function showEvent(event){const format=value=>value?new Intl.DateTimeFormat(undefined,value.length===10?{dateStyle:'full'}:{dateStyle:'full',timeStyle:'short'}).format(new Date(value.length===10?`${value}T12:00:00`:value)):'Not specified';openEvent=event;const editable=event.local&&me.user;$('#event-title').textContent=event.title;$('#event-source').textContent=event.source==='ical'?`Calendar feed · ${event.calendar}`:event.source==='google'?`Google Calendar · ${event.calendar}`:'Local reminder · Family Hub';$('#event-start').textContent=format(event.startValue);$('#event-end').textContent=format(event.endValue);$('#edit-reminder').hidden=!editable;$('#delete-reminder').hidden=!editable;$('#event-dialog').showModal()}
 $('#event-dialog').addEventListener('click',event=>{const rect=event.currentTarget.getBoundingClientRect();if(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom)event.currentTarget.close()});
@@ -523,6 +566,14 @@ const deviceThemes=[['green','Green'],['slate','Slate'],['blue','Blue'],['warm',
 function renderDeviceThemes(){const root=$('#device-theme-options');for(const [name,label] of deviceThemes){const button=document.createElement('button');button.type='button';button.className=`appearance-choice palette-${name}`;button.dataset.deviceTheme=name;button.setAttribute('aria-pressed','false');const preview=document.createElement('span');preview.className=`palette-preview palette-${name}`;preview.setAttribute('aria-hidden','true');for(let index=0;index<3;index++)preview.append(document.createElement('i'));button.append(preview,document.createTextNode(label));button.onclick=()=>{localStorage.setItem(deviceThemeKey,name);applyDim()};root.append(button)}}
 deviceThemes.push(...holidayThemes);
 renderDeviceThemes();
+const dashboardLayout = setupDashboardLayout(api, id => {
+  const frame = document.querySelector(`iframe[data-preview-screen="${id}"]`);
+  if (frame) {
+    const url = new URL(frame.src);
+    url.searchParams.set('refresh', String(Date.now()));
+    frame.src = url.href;
+  }
+});
 setupAppearanceTabs();
 setupHolidayDecoration();
 function applyDim(){if(!me?.household)return;const householdTheme=['green','slate','blue','warm'].includes(me.household.theme)?me.household.theme:'green',savedTheme=localStorage.getItem(deviceThemeKey),theme=deviceThemes.some(([name])=>name===savedTheme)?savedTheme:householdTheme,scheduled=!!me.household.dimEnabled&&isDimTime(me.household.dimStart,me.household.dimEnd,new Date(),me.household.timezone||'UTC');if(!scheduled)localStorage.removeItem('family-hub-theme-schedule-override');const override=localStorage.getItem('family-hub-theme-schedule-override'),dark=scheduled&&override?override==='dark':scheduled||localStorage.getItem('family-hub-theme-mode')==='dark';document.documentElement.dataset.theme=theme;document.body.dataset.theme=theme;document.documentElement.classList.toggle('display-dim',dark);document.body.classList.toggle('display-dim',dark);const meta=$('meta[name="theme-color"]');if(meta)meta.content=getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();const toggle=$('#theme-toggle');if(toggle){toggle.querySelector('[data-theme-icon="light"]').hidden=!dark;toggle.querySelector('[data-theme-icon="dark"]').hidden=dark;toggle.setAttribute('aria-label',`Switch to ${dark?'light':'dark'} mode`);toggle.setAttribute('aria-pressed',String(dark));toggle.title=scheduled&&override?'Override scheduled dark mode':`Switch to ${dark?'light':'dark'} mode`}const status=$('#appearance-status');if(status)status.textContent=`Using ${savedTheme?`${theme} on this device`:`${householdTheme} household default`} · ${dark?'dark':'light'} mode`;$('#theme-household-default')?.setAttribute('aria-pressed',String(!savedTheme));$$('[data-device-theme]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.deviceTheme===savedTheme)))}
@@ -582,13 +633,40 @@ async function chooseChoreRewardChild(input){
 function renderLedger(){const ledger=tokenState.ledger,entries=$('#token-ledger-entries'),summary=$('#token-ledger-summary'),adjust=$('#token-adjustment');if(!ledger||!entries)return;if(summary)summary.innerHTML=`<div><span>Total earned</span><strong>${escape(ledger.person.total)}</strong></div><div><span>Available</span><strong>${escape(ledger.person.available)}</strong></div>`;if(adjust)adjust.hidden=me.user?.role!=='adult';const lines=ledger.lines||[];entries.innerHTML=lines.length?lines.map(item=>`<tr class="${item.reversed?'is-reversed':''}"><td>${escape(item.date)}</td><td>${escape(item.description)}${item.reversed?' <small class="muted">Reversed</small>':''}${item.reason?`<small class="ledger-reason">${escape(item.reason)}</small>`:''}</td><td class="money ${item.kind}">${escape(item.amount)}</td><td class="money">${escape(item.available)}</td><td class="money">${escape(item.total)}</td><td>${item.canReverse?`<button type="button" class="ledger-reverse" data-token-reverse="${item.id}" data-token-type="${escapeAttribute(item.type)}">Reverse</button>`:''}</td></tr>`).join(''):'<tr><td colspan="6">No ledger lines yet.</td></tr>'}
 function renderTokenScreen(){const person=tokenState.people.find(item=>item.id===tokenState.userId),people=$('#token-people'),session=$('#token-session'),ledger=$('#token-ledger-panel'),back=$('#token-back'),ledgerButton=$('#token-ledger'),heading=$('#token-heading');if(!people||!session)return;if(!person){tokenState.screen='list';session.hidden=true;if(ledger)ledger.hidden=true;people.hidden=false;if(back)back.hidden=true;if(ledgerButton)ledgerButton.hidden=true;if(heading)heading.textContent='Withdraw tokens';people.innerHTML=tokenState.people.length?tokenState.people.map(item=>`<button type="button" class="token-person" data-token-person="${item.id}"><span><strong>${escape(item.name)}</strong><small>Total ${escape(item.total)}</small></span><b>${escape(item.available)}</b></button>`).join(''):empty('No children yet.');return}people.hidden=true;if(back)back.hidden=false;if(ledgerButton)ledgerButton.hidden=tokenState.screen==='ledger';if(heading)heading.textContent=tokenState.screen==='ledger'?`${person.name} ledger`:person.name;if(tokenState.screen==='ledger'){session.hidden=true;if(ledger)ledger.hidden=false;renderLedger();return}if(ledger)ledger.hidden=true;session.hidden=false;$('#token-total').textContent=person.total;$('#token-available').textContent=person.available;for(const token of ['copper','silver','gold'])$(`[data-count="${token}"]`).textContent=tokenState.counts[token];const quarters=selectedQuarters(),message=$('#token-message'),dispense=$('#token-dispense');$('#token-selection').textContent=quarters?`Selected ${tokenMoney(quarters)}`:'Tap a token to add it.';dispense.disabled=!quarters||quarters>person.availableQuarters;dispense.textContent=quarters?`Dispense ${tokenMoney(quarters)}`:'Dispense';if(quarters>person.availableQuarters)message.textContent='That is more than the available amount.';else if(!message.dataset.sticky)message.textContent=''}
 async function renderTokens(){if(document.body.dataset.view!=='tokens')return;try{tokenState.people=(await api('/api/tokens')).people;if(tokenState.userId&&!tokenState.people.some(item=>item.id===tokenState.userId))tokenState.userId=null;renderTokenScreen()}catch(error){toast(error.message)}}
-async function renderTokenBoard(){const board=$('#token-board');if(!board)return;if(document.body.dataset.view!=='calendar'||!me?.household?.tokenBoardEnabled){board.hidden=true;return}try{const people=(await api('/api/tokens')).people;board.hidden=!people.length;paintMarkup($('#token-board-list'),people.map(person=>`<div class="token-board-row"><span>${escape(person.name)}</span><strong>${escape(person.total)}</strong></div>`).join(''))}catch{board.hidden=true}}
+async function renderTokenBoard(){const board=$('#token-board');if(!board)return;if(document.body.dataset.view!=='home'||!me?.household?.tokenBoardEnabled){board.hidden=true;return}try{const people=(await api('/api/tokens')).people;board.hidden=!people.length;paintMarkup($('#token-board-list'),people.map(person=>`<div class="token-board-row"><span>${escape(person.name)}</span><strong>${escape(person.total)}</strong></div>`).join(''))}catch{board.hidden=true}}
 document.addEventListener('click',e=>{const personButton=e.target.closest('[data-token-person]');if(personButton){tokenState.userId=+personButton.dataset.tokenPerson;tokenState.screen='session';tokenState.counts={copper:0,silver:0,gold:0};tokenState.requestId='';$('#token-message').textContent='';renderTokenScreen();return}const less=e.target.closest('[data-token-less]');if(less){const name=less.dataset.tokenLess;tokenState.counts[name]=Math.max(0,tokenState.counts[name]-1);$('#token-message').textContent='';renderTokenScreen();return}const coin=e.target.closest('[data-token]');if(!coin||document.body.dataset.view!=='tokens')return;tokenState.counts[coin.dataset.token]+=1;$('#token-message').textContent='';renderTokenScreen()});
 $('#token-board').onclick=()=>openView('tokens');$('#token-clear').onclick=()=>{tokenState.counts={copper:0,silver:0,gold:0};$('#token-message').textContent='';renderTokenScreen()};$('#token-back').onclick=()=>{if(tokenState.screen==='ledger'){tokenState.screen='session';renderTokenScreen();return}tokenState.userId=null;tokenState.screen='list';tokenState.counts={copper:0,silver:0,gold:0};tokenState.requestId='';$('#token-message').textContent='';renderTokenScreen()};async function openTokenLedger(){tokenState.ledger=await api(`/api/tokens/ledger?userId=${tokenState.userId}`);tokenState.screen='ledger';renderTokenScreen()}
 $('#token-ledger').onclick=async()=>{if(!tokenState.userId)return;try{await openTokenLedger()}catch(error){toast(error.message)}};
 $('#token-adjustment-form').onsubmit=async event=>{event.preventDefault();const form=event.target,status=$('.form-status',form),quarters=Math.round(Number(form.elements.amount.value)*4);status.classList.remove('error');if(!Number.isInteger(quarters)||!quarters){status.textContent='Use a non-zero amount in $0.25 increments.';status.classList.add('error');return}status.textContent='Saving…';try{await api('/api/tokens/adjustments',{method:'POST',body:JSON.stringify({userId:tokenState.userId,quarters,reason:form.elements.reason.value,requestId:crypto.randomUUID()})});form.reset();status.textContent='Saved.';await openTokenLedger()}catch(error){status.textContent=`${error.message} Your change was not saved. Try again.`;status.classList.add('error')}};
 document.addEventListener('click',async event=>{const button=event.target.closest('[data-token-reverse]');if(!button||me.user?.role!=='adult')return;const reason=prompt('Reason for reversing this transaction');if(!reason)return;button.disabled=true;try{await api('/api/tokens/reversals',{method:'POST',body:JSON.stringify({userId:tokenState.userId,transactionType:button.dataset.tokenType,transactionId:Number(button.dataset.tokenReverse),reason,requestId:crypto.randomUUID()})});await openTokenLedger()}catch(error){button.disabled=false;toast(error.message)}});$('#token-dispense').onclick=async()=>{const person=tokenState.people.find(item=>item.id===tokenState.userId);if(!person||$('#token-dispense').disabled)return;if(!tokenState.requestId)tokenState.requestId=crypto.randomUUID();const button=$('#token-dispense');button.disabled=true;try{const result=await api('/api/tokens/withdraw',{method:'POST',body:JSON.stringify({userId:person.id,requestId:tokenState.requestId,copper:tokenState.counts.copper,silver:tokenState.counts.silver,gold:tokenState.counts.gold})});tokenState.requestId='';tokenState.counts={copper:0,silver:0,gold:0};await renderTokens();$('#token-message').textContent=`Dispensed ${result.dispensed.amount} for ${result.person.name}.`}catch(error){$('#token-message').textContent=error.message;renderTokenScreen()}};
 function screenReport(){const ratio=window.devicePixelRatio||1;return {screenWidth:Math.round(screen.width*ratio),screenHeight:Math.round(screen.height*ratio),viewportWidth:innerWidth,viewportHeight:innerHeight,pixelRatio:ratio}}
-async function reportScreen(){if(previewMode||!me?.device)return;try{await api('/api/device/screen',{method:'POST',body:JSON.stringify(screenReport())})}catch{}}
+let screenReportPending = null, screenReportAgain = false;
+/** Report paired browser viewports even during adult sign-in, with one request in flight. */
+async function reportScreen() {
+  if (previewMode || (!me?.device && !me?.screenId)) return;
+  screenReportAgain = true;
+  if (screenReportPending) return screenReportPending;
+  screenReportPending = (async () => {
+    try {
+      do {
+        screenReportAgain = false;
+        await api('/api/device/screen', { method: 'POST', body: JSON.stringify(screenReport()) });
+      } while (screenReportAgain);
+    } catch {
+      // A later resize or heartbeat retries a failed report.
+    } finally { screenReportPending = null; }
+  })();
+  return screenReportPending;
+}
 const previewMode=new URLSearchParams(location.search).has('preview');if(previewMode)document.documentElement.classList.add('preview-mode');
-setInterval(()=>{$('#clock').textContent=new Intl.DateTimeFormat(undefined,matchMedia('(max-width:760px)').matches?{weekday:'short',month:'short',day:'numeric',year:'numeric'}:{weekday:'short',month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'}).format(new Date()).toUpperCase();const period=routinePeriod();if(dashboard&&period!==shownRoutinePeriod)renderTasks();applyDim()},1000);setInterval(()=>{if(new Date().toLocaleDateString('en-CA')!==shownDay)refreshLive()},60000);setInterval(refreshLive,300000);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refreshLive()});setInterval(checkDeployment,30000);setInterval(()=>reportScreen(),60000);window.addEventListener('resize',()=>{reportScreen();sizeScreenPreviews()});if(window.ResizeObserver)new ResizeObserver(()=>sizeScreenPreviews()).observe(document.body);window.addEventListener('hashchange',()=>openView(location.hash.slice(1)));if('serviceWorker'in navigator)navigator.serviceWorker.register('/service-worker.js');load().then(()=>{reportScreen();checkDeployment()});
+document.addEventListener('click', event => {
+  const button = event.target.closest('[data-edit-screen-layout]');
+  if (button && me?.user?.role === 'adult') dashboardLayout.editRemote(Number(button.dataset.editScreenLayout), button.dataset.screenName);
+});
+/** Render the clock on startup and resize so header height stays consistent across previews. */
+function updateClock() {
+  $('#clock').textContent=new Intl.DateTimeFormat(undefined,matchMedia('(max-width:760px)').matches?{weekday:'short',month:'short',day:'numeric',year:'numeric'}:{weekday:'short',month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'}).format(new Date()).toUpperCase();
+  const period=routinePeriod();if(dashboard&&period!==shownRoutinePeriod)renderTasks();applyDim();
+}
+updateClock();
+setInterval(updateClock,1000);setInterval(()=>{if(new Date().toLocaleDateString('en-CA')!==shownDay)refreshLive()},60000);setInterval(refreshLive,300000);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refreshLive()});setInterval(checkDeployment,30000);setInterval(()=>reportScreen(),60000);window.addEventListener('resize',()=>{updateClock();reportScreen();sizeScreenPreviews()});if(window.ResizeObserver)new ResizeObserver(()=>sizeScreenPreviews()).observe(document.body);window.addEventListener('hashchange',()=>openView(location.hash.slice(1)));if('serviceWorker'in navigator)navigator.serviceWorker.register('/service-worker.js');load().then(()=>{dashboardLayout.ready();reportScreen();checkDeployment()});

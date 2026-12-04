@@ -20,13 +20,13 @@ function holidayFamily(theme) {
   return theme.startsWith('christmas') ? 'christmas' : theme;
 }
 
-/** Separate solid color palettes from holiday themes with keyboard-accessible tabs. */
+/** Group device colors, holiday themes, and dashboard controls in keyboard-accessible tabs. */
 export function setupAppearanceTabs() {
   const dialog = document.querySelector('#appearance-dialog');
   const colors = document.querySelector('#device-theme-options');
   if (!dialog || !colors) return;
   document.querySelector('#appearance-title').textContent = 'Appearance';
-  dialog.querySelector(':scope > .muted').textContent = 'Choose colors or a holiday theme for this device. Nothing switches automatically.';
+  dialog.querySelector(':scope > .muted').textContent = 'Choose colors, a holiday theme, or a dashboard layout for this device.';
   const tabs = document.createElement('div');
   tabs.className = 'appearance-tabs';
   tabs.setAttribute('role', 'tablist');
@@ -36,11 +36,11 @@ export function setupAppearanceTabs() {
   holidays.className = 'appearance-palettes holiday-theme-options';
   colors.before(tabs);
   colors.after(holidays);
-  const panels = [colors, holidays];
-  const buttons = ['Colors', 'Holiday themes'].map((label, index) => {
+  const panels = [colors, holidays, document.querySelector('#dashboard-layout-options')];
+  const buttons = ['Colors', 'Holiday themes', 'Dashboard'].map((label, index) => {
     const tab = document.createElement('button');
     tab.type = 'button';
-    tab.id = `appearance-tab-${index === 0 ? 'colors' : 'holidays'}`;
+    tab.id = `appearance-tab-${['colors', 'holidays', 'dashboard'][index]}`;
     tab.textContent = label;
     tab.setAttribute('role', 'tab');
     tab.setAttribute('aria-controls', panels[index].id);
@@ -52,8 +52,9 @@ export function setupAppearanceTabs() {
     tab.onkeydown = event => {
       let next;
       if (event.key === 'Home') next = 0;
-      else if (event.key === 'End') next = 1;
-      else if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') next = 1 - index;
+      else if (event.key === 'End') next = panels.length - 1;
+      else if (event.key === 'ArrowRight') next = (index + 1) % panels.length;
+      else if (event.key === 'ArrowLeft') next = (index + panels.length - 1) % panels.length;
       else return;
       event.preventDefault();
       select(next);
@@ -165,6 +166,8 @@ export function setupHolidayDecoration() {
   const root = document.documentElement;
   const ornament = document.querySelector('#holiday-ornament');
   if (!ornament) return;
+  // Keep decoration styling separate from the identifier used to find this element.
+  ornament.classList.add('holiday-ornament');
   ornament.setAttribute('aria-hidden', 'true');
   const pumpkin = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   pumpkin.setAttribute('class', 'ornament ornament-halloween');
