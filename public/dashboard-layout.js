@@ -195,6 +195,7 @@ export function setupDashboardLayout(api, onSaved = () => {}) {
         editor?.update(normalized.grid);
         editor?.cards(normalized.cards);
         for (const input of inputs) input.value = normalized[input.name];
+        if (!local) editor?.presentation(normalized);
         for (const input of workspace.querySelectorAll('[data-widget-visible]')) input.checked = draftCards[input.dataset.widgetVisible];
       };
       const draft = () => normalizeDashboardLayout({
@@ -206,6 +207,7 @@ export function setupDashboardLayout(api, onSaved = () => {}) {
         state.dirty = true;
         message.textContent = 'Unsaved layout changes.';
         if (local && editor) apply(draft());
+        else if (editor) editor.presentation(draft());
       };
       const returnFocus = document.activeElement;
       state.finish = (saved, value) => {

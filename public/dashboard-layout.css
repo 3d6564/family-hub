@@ -101,6 +101,38 @@ html[data-dashboard-forecast="expanded"] #weather-card .weather-day small{font-s
 body[data-view="settings"] .widget-settings-popover{background:var(--settings-surface);color:var(--settings-text);--paper:var(--settings-surface);--control:var(--settings-surface);--line:var(--settings-border);--muted:var(--settings-muted)}
 .visual-grid-sample{height:100%;overflow:hidden;pointer-events:none}
 .visual-grid-sample>.card{display:block!important;position:static!important;width:100%;height:100%;margin:0;padding:10px;border:0;box-shadow:none}
+/* Remote samples use a screen-local text unit because rem follows the admin document. */
+.visual-grid-stage[data-dashboard-text]{--dashboard-rem:16px}
+.visual-grid-stage[data-dashboard-text="large"]{--dashboard-rem:18px}
+.visual-grid-stage[data-dashboard-text="extra-large"]{--dashboard-rem:20px}
+.visual-grid-stage[data-dashboard-text] .visual-grid-sample{font-size:var(--dashboard-rem);line-height:1.35}
+.visual-grid-stage[data-dashboard-text] .visual-grid-sample>.card{padding:12px}
+.visual-grid-stage[data-dashboard-density="comfortable"] .visual-grid-sample>.card{padding:20px}
+.visual-grid-stage[data-dashboard-text] .visual-grid-sample .check-row{min-height:44px;padding:2px 0;border-bottom:0}
+.visual-grid-stage[data-dashboard-text] .visual-grid-sample .routine-period summary{min-height:44px;padding:2px 4px}
+.visual-grid-stage[data-dashboard-text][data-compact-rows="true"] .visual-grid-sample .routine-period summary,
+.visual-grid-stage[data-dashboard-density="compact"][data-compact-rows="true"] .visual-grid-sample .check-row{min-height:28px}
+.visual-grid-stage[data-dashboard-density="comfortable"] .visual-grid-sample .check-row{min-height:48px}
+.visual-grid-stage[data-dashboard-text] .visual-grid-sample h2{font-size:calc(var(--dashboard-rem)*1.15)}
+.visual-grid-stage[data-dashboard-text] .visual-grid-sample h3{font-size:calc(var(--dashboard-rem)*.9)}
+.visual-grid-stage[data-dashboard-text] .visual-grid-sample .section-head h1{font-size:calc(var(--dashboard-rem)*1.8)}
+.visual-grid-stage[data-dashboard-text][data-viewport-wide="false"] .visual-grid-sample .section-head h1{font-size:calc(var(--dashboard-rem)*1.45)}
+.visual-grid-stage[data-dashboard-text] .visual-grid-sample .eyebrow{font-size:calc(var(--dashboard-rem)*.78)}
+.visual-grid-stage[data-dashboard-text] .visual-grid-sample .card-title span{font-size:calc(var(--dashboard-rem)*.75)}
+.visual-grid-stage[data-dashboard-text] .visual-grid-sample .weekdays div{font-size:calc(var(--dashboard-rem)*.8)}
+.visual-grid-stage[data-dashboard-text] .visual-grid-sample .event{font-size:calc(var(--dashboard-rem)*.7)}
+.visual-grid-stage[data-dashboard-text] .visual-grid-sample .event-time{font-size:calc(var(--dashboard-rem)*.72)}
+.visual-grid-stage[data-dashboard-text] .visual-grid-sample .empty{font-size:calc(var(--dashboard-rem)*.9)}
+.visual-grid-stage[data-dashboard-text] .weather-days{grid-template-columns:repeat(auto-fit,minmax(min(100%,calc(var(--dashboard-rem)*3.3)),1fr));gap:8px 4px}
+.visual-grid-stage[data-dashboard-text] .visual-grid-sample .weather-now{font-size:calc(var(--dashboard-rem)*1.55)}
+.visual-grid-stage[data-dashboard-text] .visual-grid-sample .weather-now small{font-size:calc(var(--dashboard-rem)*.72)}
+.visual-grid-stage[data-dashboard-text] .weather-day{font-size:calc(var(--dashboard-rem)*.84);overflow-wrap:anywhere}
+.visual-grid-stage[data-dashboard-text] .weather-day strong{font-size:var(--dashboard-rem)}
+.visual-grid-stage[data-dashboard-text] .weather-day small{font-size:calc(var(--dashboard-rem)*.78)}
+.visual-grid-stage[data-dashboard-forecast="expanded"] .weather-days{grid-template-columns:repeat(auto-fit,minmax(min(100%,calc(var(--dashboard-rem)*6)),1fr));gap:10px}
+.visual-grid-stage[data-dashboard-forecast="expanded"] .weather-day{padding:6px;border-bottom:1px solid var(--line);gap:4px;font-size:var(--dashboard-rem)}
+.visual-grid-stage[data-dashboard-forecast="expanded"] .weather-day strong{font-size:calc(var(--dashboard-rem)*1.25)}
+.visual-grid-stage[data-dashboard-forecast="expanded"] .weather-day small{font-size:calc(var(--dashboard-rem)*.9)}
 .visual-grid-stage[data-viewport-wide="true"] .visual-grid-sample>.calendar{display:flex!important;flex-direction:column}
 .visual-grid-stage[data-viewport-wide="true"] .desktop-calendar{display:flex!important;flex:1;min-height:0;flex-direction:column}
 .visual-grid-stage[data-viewport-wide="true"] .month-grid{flex:1;min-height:0}

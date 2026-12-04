@@ -98,6 +98,19 @@ test('cross-column reordering closes the source lane and stays bounded over repe
   assert.deepEqual(grid, defaultDashboardGrid());
 });
 
+test('horizontal dragging returns to empty left and right edges without snapping to itself', () => {
+  const grid = defaultDashboardGrid();
+  const right = reorderDashboardGrid(grid, 'calendar', { x: 4, y: 0 });
+  assert.equal(right.find(item => item.id === 'calendar').x, 4);
+  const left = reorderDashboardGrid(right, 'calendar', { x: 0, y: 0 });
+  assert.equal(left.find(item => item.id === 'calendar').x, 0);
+  assert.deepEqual(normalizeDashboardGrid(left), left);
+  const rightAgain = reorderDashboardGrid(left, 'calendar', { x: 4, y: 0 });
+  assert.equal(rightAgain.find(item => item.id === 'calendar').x, 4);
+  assert.deepEqual(normalizeDashboardGrid(rightAgain), rightAgain);
+  assert.deepEqual(grid, defaultDashboardGrid());
+});
+
 test('normal viewing packs hidden-widget gaps without changing saved editing positions', () => {
   const grid = defaultDashboardGrid();
   assert.deepEqual(compactDashboardGrid(grid), grid);

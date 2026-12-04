@@ -1251,6 +1251,7 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
   });
   await t.test('adults edit remote layouts without changing their browser and displays cannot edit', async () => {
     screens = [{ id: 3, device_name: 'Sample wall', viewport_width: 1280, viewport_height: 720, pixel_ratio: 1 }];
+    savedScreenLayout = { text: 'extra-large', density: 'comfortable', width: 'wide', forecast: 'expanded', cards: { weather: true, routines: true, chores: true, tokens: true } };
     await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
     await click('#menu-button');
     await until(() => evaluate('!!document.querySelector("#settings-tab-screens")'));
@@ -1261,6 +1262,30 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     assert.equal(await evaluate('document.querySelectorAll("dialog[open]").length'), 0);
     assert.equal(await evaluate('!!document.querySelector("#settings-panel-screens .screen-card .screen-layout-workspace")'), true);
     assert.equal(await evaluate('document.querySelector(".visual-grid-stage").style.width'), '1280px');
+    const remotePresentation = () => evaluate(`(()=>{
+      const stage=document.querySelector('.screen-layout-workspace .visual-grid-stage'),sample=stage.querySelector('[data-widget=routines] .visual-grid-sample'),card=sample.querySelector('.card'),days=stage.querySelector('.weather-days'),high=days.querySelector('strong');
+      return {text:getComputedStyle(sample).fontSize,padding:getComputedStyle(card).paddingTop,forecastGap:getComputedStyle(days).gap,forecastText:getComputedStyle(high).fontSize};
+    })()`);
+    assert.deepEqual(await remotePresentation(), { text: '20px', padding: '20px', forecastGap: '10px', forecastText: '25px' }, 'Remote samples render the selected screen preferences on entry');
+    const adminPresentation = await evaluate('JSON.stringify([document.documentElement.dataset.dashboardText,document.documentElement.dataset.dashboardDensity,document.documentElement.dataset.dashboardForecast,getComputedStyle(document.documentElement).fontSize])');
+    await click('.screen-layout-workspace [data-widget=weather] .widget-settings-toggle');
+    for (const [name, value] of [['text', 'large'], ['density', 'compact'], ['forecast', 'compact']]) {
+      await evaluate(`(()=>{const input=document.querySelector('.screen-layout-workspace [name=${name}]')||document.querySelector('.widget-settings-popover [name=${name}]');input.value=${JSON.stringify(value)};input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    }
+    assert.deepEqual(await remotePresentation(), { text: '18px', padding: '12px', forecastGap: '8px 4px', forecastText: '18px' }, 'Remote samples update before Save');
+    assert.equal(await evaluate('JSON.stringify([document.documentElement.dataset.dashboardText,document.documentElement.dataset.dashboardDensity,document.documentElement.dataset.dashboardForecast,getComputedStyle(document.documentElement).fontSize])'), adminPresentation, 'Remote drafts leave the admin presentation unchanged');
+    await evaluate('Object.assign(document.documentElement.dataset,{dashboardText:"extra-large",dashboardDensity:"comfortable",dashboardForecast:"expanded"})');
+    assert.deepEqual(await remotePresentation(), { text: '18px', padding: '12px', forecastGap: '8px 4px', forecastText: '18px' }, 'Remote samples do not inherit different admin preferences');
+    await evaluate(`(()=>{const [text,density,forecast]=JSON.parse(${JSON.stringify(adminPresentation)});Object.assign(document.documentElement.dataset,{dashboardText:text,dashboardDensity:density,dashboardForecast:forecast})})()`);
+    await evaluate('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
+    for (const [key, column] of [['ArrowRight', '4'], ['ArrowLeft', '0'], ['ArrowRight', '4'], ['ArrowLeft', '0']]) {
+      await evaluate(`document.querySelector('.visual-grid-tile[data-widget=calendar] .grid-move-handle').dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(key)},bubbles:true}))`);
+      assert.equal(await evaluate('document.querySelector(".visual-grid-tile[data-widget=calendar]").dataset.position.split(",")[0]'), column, 'Keyboard movement can return to an empty edge');
+    }
+    for (const [direction, column] of [['right', '4'], ['left', '0']]) {
+      await click(`[aria-label="Move ${direction} selected widget"]`);
+      assert.equal(await evaluate('document.querySelector(".visual-grid-tile[data-widget=calendar]").dataset.position.split(",")[0]'), column, 'Move buttons can return to an empty edge');
+    }
     const beforeDrag = await evaluate('document.querySelector(".visual-grid-tile[data-widget=weather]").dataset.position');
     const calendarPosition = await evaluate('document.querySelector(".visual-grid-tile[data-widget=calendar]").dataset.position');
     const drag = await evaluate(`(()=>{
@@ -1318,6 +1343,7 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     for (const width of [390, 1440]) {
       await send('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: false });
       assert.equal(await evaluate('document.documentElement.scrollWidth > innerWidth'), false);
+      assert.deepEqual(await remotePresentation(), { text: '18px', padding: '12px', forecastGap: '8px 4px', forecastText: '18px' }, 'Remote presentation survives failed Save and admin viewport changes');
       if (width === 390) {
         await evaluate('document.querySelector(".screen-layout-workspace .inline-display-settings").open=true');
         assert.equal(await evaluate('document.documentElement.scrollWidth > innerWidth'), false);
@@ -1338,13 +1364,18 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     assert.equal(savedScreenLayout.cards.chores, false);
     assert.equal(savedScreenLayout.grid.length, 5);
     const savedGrid = structuredClone(savedScreenLayout.grid);
+    const savedPreferences = structuredClone(savedScreenLayout);
     await click('[data-edit-screen-layout]');
     await until(() => evaluate('document.querySelector("#remote-dashboard-layout select")?.disabled===false'));
     assert.deepEqual(await widgetOrder(), ['routines', 'chores', 'weather', 'tokens']);
+    assert.deepEqual(await remotePresentation(), { text: '18px', padding: '12px', forecastGap: '8px 4px', forecastText: '18px' }, 'Reopening renders saved presentation');
     await evaluate("document.querySelector('.visual-grid-tile[data-widget=weather] .grid-move-handle').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true}))");
+    await evaluate('(()=>{const input=document.querySelector("#remote-dashboard-layout [name=text]");input.value="standard";input.dispatchEvent(new Event("change",{bubbles:true}))})()');
+    assert.equal((await remotePresentation()).text, '16px');
     await click('.screen-layout-workspace [aria-label="Cancel layout changes"]');
     await until(() => evaluate('!document.querySelector(".screen-layout-workspace")'));
     assert.deepEqual(savedScreenLayout.grid, savedGrid);
+    assert.deepEqual(savedScreenLayout, savedPreferences, 'Cancel preserves saved presentation as well as placement');
     assert.equal(await evaluate('document.documentElement.dataset.dashboardText'), 'standard');
     await until(() => evaluate('document.querySelector("iframe[data-preview-screen=\'3\']")?.contentDocument?.documentElement.dataset.dashboardText==="large" && !!document.querySelector("iframe[data-preview-screen=\'3\']").contentDocument.querySelector(".dashboard-grid")'));
     assert.equal(await evaluate('!!document.querySelector("iframe[data-preview-screen=\'3\']").contentDocument.querySelector(".dashboard-grid")'), true);

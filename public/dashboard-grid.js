@@ -72,9 +72,9 @@ export function reorderDashboardGrid(value, id, changes, omitted = []) {
   const ignored = new Set(omitted);
   const horizontal = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x;
   const center = next.x + next.w / 2;
-  const lane = grid.filter(widget => !ignored.has(widget.id) && center >= widget.x && center <= widget.x + widget.w)
+  const lane = grid.filter(widget => widget.id !== id && !ignored.has(widget.id) && center >= widget.x && center <= widget.x + widget.w)
     .sort((a, b) => Math.abs(a.x + a.w / 2 - center) - Math.abs(b.x + b.w / 2 - center) || Math.abs(a.w - next.w) - Math.abs(b.w - next.w))[0];
-  if (lane) next.x = Math.min(columns - next.w, lane.x);
+  if (lane && next.x !== 0 && next.x !== columns - next.w) next.x = Math.min(columns - next.w, lane.x);
   const ordered = grid.filter(widget => widget.id !== id && !ignored.has(widget.id)).sort((a, b) => a.y - b.y || a.x - b.x);
   const targets = ordered.filter(widget => horizontal(next, widget));
   const target = targets.find(widget => widget.y + widget.h / 2 > dropCenter || (!down && widget.y + widget.h / 2 === dropCenter));
@@ -216,6 +216,7 @@ export function createVisualGridEditor({ parent, grid, viewport, sample, onChang
   stage.classList.add('visual-grid-stage');
   stage.dataset.viewportWide = String(width > 760);
   if (!liveStage) {
+    stage.dataset.compactRows = String(width >= 1200 && height >= 800);
     stage.style.width = `${width}px`;
     stage.style.minHeight = `${height}px`;
     stage.style.setProperty('--viewport-height', `${height}px`);
@@ -428,7 +429,7 @@ export function createVisualGridEditor({ parent, grid, viewport, sample, onChang
       const center = target.y + target.h / 2 - item.h / 2;
       change(id, { x: item.x, y: dy > 0 ? Math.ceil(center) : Math.floor(center) }, value, 'move');
     } else {
-      const lanes = [...new Set(value.filter(other => !omitted.has(other.id)).map(other => Math.min(columns - item.w, other.x)))].sort((a, b) => a - b);
+      const lanes = [...new Set([0, columns - item.w, ...value.filter(other => other.id !== id && !omitted.has(other.id)).map(other => Math.min(columns - item.w, other.x))])].sort((a, b) => a - b);
       const x = dx > 0 ? lanes.find(x => x > item.x) : lanes.reverse().find(x => x < item.x);
       if (x !== undefined) change(id, { x, y: item.y }, value, 'move');
     }
@@ -605,6 +606,14 @@ export function createVisualGridEditor({ parent, grid, viewport, sample, onChang
       render();
     },
     cards: setCards,
+    /** Render remote samples with screen-specific preferences without changing the admin page. */
+    presentation(preferences) {
+      if (liveStage) return;
+      for (const key of ['density', 'text', 'forecast']) {
+        stage.dataset[`dashboard${key[0].toUpperCase()}${key.slice(1)}`] = preferences[key];
+      }
+      render();
+    },
     disabled(next) {
       disabled = next;
       if (next) closeSettings();

@@ -106,7 +106,8 @@ change the widgets directly on Home.
 Drag the move handles, resize from corners, or use arrow keys on a handle.
 Dragging inserts a widget before or after its drop target and closes its old
 slot. Other columns stay in place. Up and down arrow keys reorder neighboring
-widgets; resizing instead pushes overlapping widgets down.
+widgets; left and right movement can return to empty screen edges. Resizing
+instead pushes overlapping widgets down.
 Each cog opens an anchored settings popover for size and weather presentation.
 The six-dot drag handle is to its right. The eye beside the cog toggles widget
 visibility in the draft; Calendar stays visible. Widgets hidden before editing
@@ -135,6 +136,9 @@ the layout does not create missing forecast days.
 To edit a paired display remotely, open **Settings > Screens > Edit layout** for
 that display. An inline workspace expands inside Screens, not in a modal or
 new window. Only adults can edit layouts.
+The remote workspace renders that screen's saved text size, card spacing, and
+weather layout. Draft changes update its samples before Save without changing
+the admin browser's presentation.
 Displays receive their own saved layout when connected and after reconnecting.
 An adult signed in on a paired display edits that display's saved layout through
 Home Edit layout mode, rather than an unrelated browser-local override.
