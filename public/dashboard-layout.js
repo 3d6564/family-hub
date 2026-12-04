@@ -1,4 +1,5 @@
 import { normalizeDashboardGrid, defaultDashboardGrid, createDashboardGrid, createVisualGridEditor } from './dashboard-grid.js';
+import { createRemoteDashboardEditor } from './dashboard-preview-editor.js';
 
 const storageKey = 'family-hub-dashboard-layout';
 const cardDescriptions = [
@@ -73,6 +74,14 @@ export function setupDashboardLayout(api, onSaved = () => {}) {
   new ResizeObserver(positionOptions).observe(homeTools);
   const previewQuery = new URLSearchParams(location.search);
   const preview = previewQuery.has('preview');
+  const editorPreview = preview && previewQuery.has('layoutEditor') && window.parent !== window;
+  let previewNotify = () => {}, previewOverlay;
+  let resolveReady;
+  const previewReady = new Promise(resolve => { resolveReady = resolve; });
+  if (editorPreview) {
+    document.documentElement.classList.add('layout-editor-preview');
+    window.familyHubPreviewEditor = { ready: previewReady };
+  }
   const previewScreen = preview && /^[1-9]\d*$/.test(previewQuery.get('screen') || '') ? Number(previewQuery.get('screen')) : null;
   const panel = document.createElement('div');
   panel.id = 'dashboard-layout-options';
@@ -109,9 +118,21 @@ export function setupDashboardLayout(api, onSaved = () => {}) {
   read();
   window.addEventListener('beforeunload', event => { if (session?.dirty || session?.busy) { event.preventDefault(); event.returnValue = ''; } });
   const controller = {
+    /** Signal that Home data and widget availability have finished loading. */
+    ready() { resolveReady(controller); },
+    /** Attach draft-only editing for a same-origin, adult-authenticated preview frame. */
+    async attachPreview(value, notify, overlay) {
+      if (!editorPreview || !adult || session) throw new Error('An adult preview session is required.');
+      previewNotify = notify;
+      previewOverlay = overlay;
+      apply(value);
+      await controller.editRemote(null, 'Home', true);
+      if (!session?.previewControls) throw new Error('The editable preview could not start.');
+      return session.previewControls;
+    },
     /** Apply the authenticated role and fetch only this display's saved layout. */
     async sync(me) {
-      adult = me?.user?.role === 'adult' && !preview;
+      adult = me?.user?.role === 'adult' && (!preview || editorPreview);
       currentScreen = adult && me.screenId ? me.screenId : null;
       if (!adult && session) session.finish(false);
       editButton.hidden = !adult || !!session?.local;
@@ -141,13 +162,20 @@ export function setupDashboardLayout(api, onSaved = () => {}) {
       return true;
     },
     remoteEditing: () => !!session && !session.local,
+    /** Apply reported paired-display viewports to the open remote editor without replacing its draft. */
+    screenViewports(devices) {
+      if (!session || session.local) return;
+      const device = devices.find(device => device.id === session.id);
+      if (device) session.updateViewport({ width: device.viewport_width || device.screen_width, height: device.viewport_height || device.screen_height });
+    },
     /** Edit a registered screen inside Screens, or edit the live Home grid. */
     async editRemote(id, name, local = false) {
       if (!adult || session || (local && document.body.dataset.view !== 'home')) return;
       const workspace = document.createElement('section');
       workspace.className = local ? 'home-layout-workspace' : 'screen-layout-workspace';
       const previous = normalizeDashboardLayout(appliedLayout);
-      const state = { local, dirty: false, busy: false, finish: () => {} };
+      const state = { id, local, dirty: false, busy: false, finish: () => {}, updateViewport: () => {} };
+      const loading = new AbortController();
       session = state;
       const heading = document.createElement('h2');
       heading.id = 'remote-layout-title';
@@ -184,6 +212,8 @@ export function setupDashboardLayout(api, onSaved = () => {}) {
       close.setAttribute('aria-label', 'Cancel layout changes');
       const inputs = [...copy.querySelectorAll('input,select')];
       let editor, draftCards = { ...previous.cards }, baseGrid = previous.grid || defaultDashboardGrid(), gridChanged = false;
+      let reportedViewport = null;
+      state.updateViewport = next => { reportedViewport = next; editor?.viewport(next); };
       const setDisabled = disabled => {
         [...inputs, resetButton, saveButton, close].forEach(input => { input.disabled = disabled; });
         editor?.disabled(disabled);
@@ -208,10 +238,12 @@ export function setupDashboardLayout(api, onSaved = () => {}) {
         message.textContent = 'Unsaved layout changes.';
         if (local && editor) apply(draft());
         else if (editor) editor.presentation(draft());
+        if (editorPreview && editor) previewNotify(draft());
       };
       const returnFocus = document.activeElement;
       state.finish = (saved, value) => {
         if (session !== state) return;
+        loading.abort();
         editor?.destroy();
         workspace.remove();
         session = null;
@@ -235,7 +267,7 @@ export function setupDashboardLayout(api, onSaved = () => {}) {
       inputs.find(input => input.name === 'forecast').onchange = changed;
       resetButton.onclick = () => { fill(null); gridChanged = true; changed(); };
       saveButton.onclick = async () => {
-        if (session !== state || state.busy || !editor || !adult) return;
+        if (session !== state || state.busy || !editor || !adult || editorPreview) return;
         state.busy = true;
         setDisabled(true);
         saveButton.textContent = 'Saving…';
@@ -284,14 +316,16 @@ export function setupDashboardLayout(api, onSaved = () => {}) {
       }
       let viewport = { width: innerWidth, height: innerHeight };
       setDisabled(true);
+      close.disabled = false;
       try {
         const result = id ? await api(`/api/devices/${id}/layout`) : { layout: appliedLayout };
         if (session !== state) return;
-        viewport = result.viewport || viewport;
+        viewport = reportedViewport || result.viewport || viewport;
         const initial = result.layout || (local ? previous : null);
-        editor = createVisualGridEditor({
-          parent: editorHost, grid: initial?.grid, viewport, sample: runtimeGrid.sample,
-          liveStage: local ? runtimeGrid.element() : null,
+        editor = local ? createVisualGridEditor({
+          parent: editorHost, grid: initial?.grid,
+          liveStage: runtimeGrid.element(),
+          overlay: previewOverlay,
           onChange: () => { gridChanged = true; changed(); },
           initialCards: normalizeDashboardLayout(initial).cards,
           configure(widget, settings) {
@@ -314,12 +348,44 @@ export function setupDashboardLayout(api, onSaved = () => {}) {
             draftCards[widget] = visible;
             changed();
           },
+        }) : await createRemoteDashboardEditor({
+          parent: editorHost, id, layout: normalizeDashboardLayout(initial), viewport, signal: loading.signal,
+          onChange(value) {
+            if (session !== state) return;
+            const normalized = normalizeDashboardLayout(value);
+            draftCards = { ...normalized.cards };
+            for (const input of inputs) input.value = normalized[input.name];
+            gridChanged = true;
+            state.dirty = true;
+            message.textContent = 'Unsaved layout changes.';
+          },
         });
+        if (session !== state) { editor.destroy(); return; }
+        if (!local && reportedViewport) editor.viewport(reportedViewport);
+        if (editorPreview) state.previewControls = {
+          value: draft,
+          tools: editorHost.querySelector('.grid-extra-tools'),
+          widgets: editorHost.querySelector('.grid-visibility-list'),
+          update(grid) {
+            baseGrid = normalizeDashboardGrid(grid) || defaultDashboardGrid();
+            gridChanged = false;
+            editor.update(baseGrid);
+            apply(draft());
+          },
+          cards(cards) { draftCards = { ...cards }; editor.cards(cards); apply(draft()); },
+          presentation(value) {
+            for (const input of inputs) input.value = value[input.name];
+            apply(draft());
+          },
+          disabled: setDisabled,
+          destroy: () => state.finish(false),
+        };
         fill(initial);
         message.textContent = local ? 'Editing Home. Changes are not saved yet.' : 'Editing this screen only. Save updates its preview and connected display.';
         setDisabled(false);
         saveButton.focus({ preventScroll: true });
       } catch (error) {
+        if (session !== state) return;
         message.textContent = error.message;
         if (local) showOptions();
         close.disabled = false;

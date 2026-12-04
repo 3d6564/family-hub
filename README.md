@@ -136,9 +136,17 @@ the layout does not create missing forecast days.
 To edit a paired display remotely, open **Settings > Screens > Edit layout** for
 that display. An inline workspace expands inside Screens, not in a modal or
 new window. Only adults can edit layouts.
-The remote workspace renders that screen's saved text size, card spacing, and
-weather layout. Draft changes update its samples before Save without changing
-the admin browser's presentation.
+The remote workspace runs the same Home page as the registered preview,
+including its centered width, theme, current weather, text size, and spacing.
+It does not stretch copied widgets across the canvas. Draft changes update
+that isolated page before Save without changing the registered preview or the
+admin browser's presentation. Move controls and settings popups stay readable
+outside the scaled preview.
+Previews use the paired browser's reported viewport in CSS pixels, not its
+physical display resolution. Resizing that browser updates the thumbnail and
+an open editor without discarding draft changes. Adult sign-in on the paired
+browser does not stop viewport reports. Resizing the admin window only changes
+the preview's fit scale.
 Displays receive their own saved layout when connected and after reconnecting.
 An adult signed in on a paired display edits that display's saved layout through
 Home Edit layout mode, rather than an unrelated browser-local override.

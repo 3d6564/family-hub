@@ -29,7 +29,11 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
   let displayMode = false, failListSave = false, listStale = false;
   let routineDone = false, choreDone = false, dashboardReads = 0, routineToggles = 0, choreToggles = 0, holdTaskToggle = null;
   let dashboardWeather = null;
-  let savedScreenLayout = null, failLayoutSave = false, pairedScreenId = null;
+  let savedScreenLayout = null, failLayoutSave = false, pairedScreenId = null, failScreenMetricsLoad = false;
+  let screenMetricsFailures = 0;
+  let failEditablePreview = false;
+  let holdEditablePreview, editablePreviewRequests = 0;
+  const screenReports = [];
   const eventStreams = new Set();
   let layoutDisplayConnected = false;
   const emitEvent = name => { for (const stream of eventStreams) stream.write(`event: ${name}\ndata: {}\n\n`); };
@@ -125,7 +129,20 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     if (route.match(/^\/api\/calendar\/feeds\/\d+$/) && req.method === 'PATCH') { const id = Number(route.split('/').at(-1)); feeds = feeds.map(feed => feed.id === id ? { ...feed, ...body } : feed); return json({ ok: true }); }
     if (route.match(/^\/api\/calendar\/feeds\/\d+$/) && req.method === 'DELETE') { const id = Number(route.split('/').at(-1)); feeds = feeds.filter(feed => feed.id !== id); res.writeHead(204); return res.end(); }
     if (route === '/api/calendar/feed-order' && req.method === 'PUT') { feeds = body.ids.map(id => feeds.find(feed => feed.id === id)).filter(Boolean); return json({ ok: true }); }
-    if (route === '/api/devices') return json(screens);
+    if (route === '/api/devices') {
+      if (failScreenMetricsLoad) { screenMetricsFailures += 1; return json({ error: 'Sample screens unavailable.' }, 503); }
+      return json(screens);
+    }
+    if (route === '/api/device/screen') {
+      screenReports.push(body);
+      const device = screens.find(screen => screen.id === (pairedScreenId || (displayMode ? 3 : null)));
+      if (device) {
+        const changed = device.viewport_width !== body.viewportWidth || device.viewport_height !== body.viewportHeight;
+        Object.assign(device, { screen_width: body.screenWidth, screen_height: body.screenHeight, viewport_width: body.viewportWidth, viewport_height: body.viewportHeight, pixel_ratio: body.pixelRatio });
+        if (changed) emitEvent('layout');
+      }
+      return json({ ok: true });
+    }
     if (route === '/api/device/layout') return json({ layout: savedScreenLayout });
     if (route === '/api/devices/3/layout') {
       if (req.method === 'PUT') {
@@ -133,7 +150,8 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
         savedScreenLayout = body;
         emitEvent('layout');
       }
-      return json({ layout: savedScreenLayout, viewport: { width: 1280, height: 720 } });
+      const screen = screens.find(screen => screen.id === 3);
+      return json({ layout: savedScreenLayout, viewport: { width: screen?.viewport_width || 1280, height: screen?.viewport_height || 720 } });
     }
     if (route === '/api/screens/pair') { pairingRequests.push(body); return failScreenPair ? json({ error: 'Sample code expired. Enter the new code.' }, 400) : json({ ok: true }); }
     if (route === '/api/devices/3' && req.method === 'DELETE') { screenDeletes += 1; screens = []; res.writeHead(204); return res.end(); }
@@ -142,6 +160,12 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     if (route === '/api/household/theme' && req.method === 'PUT') { household.theme = body.theme; return json(body); }
     if (route.startsWith('/api/household/')) return json(body);
     if (route.startsWith('/api/')) return json([]);
+    if (url.searchParams.has('layoutEditor')) {
+      editablePreviewRequests += 1;
+      if (holdEditablePreview) await holdEditablePreview;
+      if (res.destroyed) return;
+      if (failEditablePreview) { res.writeHead(503, { 'Content-Type': 'text/html' }); res.end('<p>Sample preview unavailable.</p>'); return; }
+    }
     const filename = route === '/' ? 'index.html' : route.slice(1);
     if (!/^[\w.-]+$/.test(filename)) { res.writeHead(404); return res.end(); }
     try {
@@ -178,6 +202,18 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
     return result.result.value;
   };
+  // Evaluate fixed test expressions against the isolated, same-origin Home editor document.
+  const editorEvaluate = expression => evaluate(`((document)=>eval(${JSON.stringify(expression)}))(globalThis.document.querySelector('.dashboard-editor-frame').contentDocument)`);
+  const editorClick = async selector => {
+    await editorEvaluate(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center'})`);
+    await editorEvaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  };
+  const editorPointer = selector => evaluate(`(()=>{
+    const frame=document.querySelector('.dashboard-editor-frame'),node=frame.contentDocument.querySelector(${JSON.stringify(selector)});
+    node.scrollIntoView({block:'center'});
+    const rect=node.getBoundingClientRect(),outer=frame.getBoundingClientRect(),scale=outer.width/frame.offsetWidth;
+    return {x:outer.left+(rect.left+rect.width/2)*scale,y:outer.top+(rect.top+rect.height/2)*scale,step:72*scale};
+  })()`);
   const advanceTime = async budget => {
     const expired = new Promise(resolve => { virtualBudgetDone = resolve; });
     await send('Emulation.setVirtualTimePolicy', { policy: 'advance', budget });
@@ -1249,6 +1285,174 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     await click('#theme-household-default');
     await click('#appearance-close');
   });
+  await t.test('remote calendar samples keep themed ornaments bounded and calendar dates visible', async () => {
+    screens = [{ id: 3, device_name: 'Sample wall', viewport_width: 1280, viewport_height: 720, pixel_ratio: 1 }];
+    dashboardWeather = { place: 'Sample city', show: {}, days: Array.from({length:5},(_,index)=>({label:['Mon','Tue','Wed','Thu','Fri'][index],condition:'clear',high:72,low:50})) };
+    for (const theme of ['christmas', 'christmas-photo', 'halloween', 'valentine', 'thanksgiving']) {
+      await click('#appearance-menu-button');
+      await click('#appearance-tab-holidays');
+      await click(`[data-device-theme="${theme}"]`);
+      await click('#appearance-close');
+      await click('#menu-button');
+      await until(() => evaluate('!!document.querySelector("#settings-tab-screens")'));
+      await tab('screens');
+      await until(() => evaluate('!!document.querySelector("[data-edit-screen-layout]")'));
+      await click('[data-edit-screen-layout]');
+      await until(() => evaluate('document.querySelector("#remote-dashboard-layout select")?.disabled===false'));
+      for (const width of [390, 1440]) {
+        await send('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: false });
+        const calendar = await editorEvaluate(`(()=>{
+          const card=document.querySelector('[data-widget=calendar]'),ornament=card.querySelector('.holiday-heading [aria-hidden=true]'),grid=card.querySelector('.month-grid'),ids=[...document.querySelectorAll('[id]')].map(node=>node.id);
+          return {ornaments:[...ornament.querySelectorAll('svg')].filter(node=>getComputedStyle(node).display!=='none').length,ornamentHeight:ornament.offsetHeight,gridHeight:grid.offsetHeight,cardHeight:card.offsetHeight,days:grid.children.length,frame:getComputedStyle(card.querySelector('.holiday-frame')).display,duplicateIds:ids.length!==new Set(ids).size};
+        })()`);
+        assert.equal(calendar.ornaments, 1, `${theme} ${width}px: show only the selected ornament`);
+        assert.ok(calendar.ornamentHeight <= 42, `${theme} ${width}px: ornament must not stretch the heading`);
+        assert.ok(calendar.gridHeight > calendar.cardHeight / 2, `${theme} ${width}px: dates must fill the calendar, not disappear below decorations`);
+        assert.ok(calendar.days >= 28);
+        assert.equal(calendar.frame, 'block');
+        assert.equal(calendar.duplicateIds, false, 'The isolated renderer must not duplicate identifiers');
+        await editorEvaluate('document.querySelector("[data-widget=calendar]").scrollIntoView({block:"center"})');
+        await screenshot(`remote-calendar-${theme}-${width}`);
+      }
+      await click('.screen-layout-workspace [aria-label="Cancel layout changes"]');
+      await click('[data-nav=home]');
+    }
+    await click('#appearance-menu-button');
+    await click('#theme-household-default');
+    await click('#appearance-close');
+  });
+  await t.test('editable Home matches the registered renderer at half-screen, full-screen, and phone viewports', async () => {
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    savedScreenLayout = null;
+    screens = [{ id: 3, device_name: 'Sample wall', viewport_width: 960, viewport_height: 900, pixel_ratio: 1 }];
+    for (const theme of ['green', 'christmas-photo', 'halloween']) {
+      await click('#appearance-menu-button');
+      await click(theme === 'green' ? '#appearance-tab-colors' : '#appearance-tab-holidays');
+      await click(`[data-device-theme="${theme}"]`);
+      await click('#appearance-close');
+      await click('#menu-button');
+      await tab('screens');
+      await until(() => evaluate('!!document.querySelector("[data-edit-screen-layout]")'));
+      await click('[data-edit-screen-layout]');
+      await until(() => evaluate('document.querySelector("#remote-dashboard-layout select")?.disabled===false'));
+      for (const [width, height] of [[960, 900], [2560, 1281], [640, 900]]) {
+        Object.assign(screens[0], { viewport_width: width, viewport_height: height });
+        emitEvent('layout');
+        await until(() => evaluate(`(()=>{
+          const frames=[document.querySelector('iframe[data-preview-screen]'),document.querySelector('.dashboard-editor-frame')];
+          return frames.every(frame=>frame?.contentWindow?.innerWidth===${width} && frame?.contentWindow?.innerHeight===${height} && frame.contentDocument?.body?.dataset.view==='home' && frame.contentDocument.querySelectorAll('.weather-day').length===5);
+        })()`));
+        await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+        const comparison = await evaluate(`(()=>{
+          function describe(frame) {
+            const doc=frame.contentDocument,win=frame.contentWindow,box=node=>{const r=node.getBoundingClientRect();return [r.left+win.scrollX,r.top+win.scrollY,r.width,r.height]};
+            const widgets=Object.fromEntries([...doc.querySelectorAll('.dashboard-grid>[data-grid-widget]')].filter(node=>node.getBoundingClientRect().height>0).map(node=>[node.dataset.gridWidget,box(node)]));
+            return {widgets,grid:box(doc.querySelector('.dashboard-grid')),wallpaper:win.getComputedStyle(doc.body).backgroundImage,weather:doc.querySelector('#weather-days').textContent,month:doc.querySelector('#month-title').textContent};
+          }
+          return {registered:describe(document.querySelector('iframe[data-preview-screen]')),editor:describe(document.querySelector('.dashboard-editor-frame'))};
+        })()`);
+        assert.deepEqual(Object.keys(comparison.editor.widgets), Object.keys(comparison.registered.widgets), `${theme} ${width}: same available widgets`);
+        for (const [id, rect] of Object.entries(comparison.registered.widgets)) rect.forEach((value, axis) => assert.ok(Math.abs(value - comparison.editor.widgets[id][axis]) <= 1, `${theme} ${width}: ${id} bounds differ on axis ${axis}: ${value} vs ${comparison.editor.widgets[id][axis]}`));
+        comparison.registered.grid.forEach((value, axis) => assert.ok(Math.abs(value-comparison.editor.grid[axis])<=1, `${theme} ${width}: grid bounds differ`));
+        assert.equal(comparison.editor.wallpaper, comparison.registered.wallpaper);
+        assert.equal(comparison.editor.weather, comparison.registered.weather, 'Use current weather, not stale content from the admin page');
+        assert.equal(comparison.editor.month, comparison.registered.month);
+        if (width === 2560) {
+          assert.ok(comparison.editor.grid[0] > 400 && comparison.editor.grid[2] < 1500, 'Balanced Home remains centered rather than stretching across 2560 pixels');
+          await evaluate('(()=>{const input=document.querySelector("#remote-dashboard-layout [name=width]");input.value="wide";input.dispatchEvent(new Event("change",{bubbles:true}))})()');
+          assert.ok(await editorEvaluate('document.querySelector(".dashboard-grid").getBoundingClientRect().width>2400'), 'Wide drafts use the same Home width preference');
+          assert.equal(await evaluate('document.querySelector("iframe[data-preview-screen]").contentDocument.documentElement.dataset.dashboardWidth'), 'balanced', 'Draft width must not change the registered preview before Save');
+          await evaluate('(()=>{const input=document.querySelector("#remote-dashboard-layout [name=width]");input.value="balanced";input.dispatchEvent(new Event("change",{bubbles:true}))})()');
+        }
+        await evaluate('document.querySelector(".dashboard-editor-frame").scrollIntoView({block:"center"})');
+        await screenshot(`matched-home-${theme}-${width}`);
+      }
+      await click('.screen-layout-workspace [aria-label="Cancel layout changes"]');
+      assert.equal(savedScreenLayout, null, 'Opening and comparing an editor never saves a layout');
+      await click('[data-nav=home]');
+    }
+    await click('#appearance-menu-button');
+    await click('#theme-household-default');
+    await click('#appearance-close');
+  });
+  await t.test('a failed editable frame can be cancelled and retried without saving', async () => {
+    await click('#menu-button');
+    await tab('screens');
+    await until(() => evaluate('!!document.querySelector("[data-edit-screen-layout]")'));
+    failEditablePreview = true;
+    await click('[data-edit-screen-layout]');
+    await until(() => evaluate('document.querySelector(".screen-layout-workspace>[role=status]")?.textContent.includes("could not start")'));
+    assert.equal(await evaluate('document.querySelector("[data-remote-layout-save]").disabled'), true);
+    await click('.screen-layout-workspace [aria-label="Cancel layout changes"]');
+    assert.equal(await evaluate('document.querySelectorAll(".dashboard-editor-frame").length'), 0);
+    failEditablePreview = false;
+    let release;
+    holdEditablePreview = new Promise(resolve => { release = resolve; });
+    try {
+      const requestsBefore = editablePreviewRequests;
+      await click('[data-edit-screen-layout]');
+      await until(() => editablePreviewRequests > requestsBefore);
+      assert.equal(await evaluate('document.querySelector(".screen-layout-workspace [aria-label=\'Cancel layout changes\']").disabled'), false);
+      await click('.screen-layout-workspace [aria-label="Cancel layout changes"]');
+      assert.equal(await evaluate('document.querySelectorAll(".dashboard-editor-frame").length'), 0, 'Cancel removes an unfinished frame without waiting for its network request');
+    } finally { holdEditablePreview = undefined; release(); }
+    await click('[data-edit-screen-layout]');
+    await until(() => evaluate('document.querySelector("#remote-dashboard-layout select")?.disabled===false'));
+    await click('.screen-layout-workspace [aria-label="Cancel layout changes"]');
+    assert.equal(savedScreenLayout, null);
+    assert.equal(await evaluate('document.querySelectorAll(".widget-settings-popover").length'), 0, 'Closing the frame removes its external settings panel and listeners');
+    await click('[data-nav=home]');
+  });
+  await t.test('screen previews follow paired viewport reports without discarding an open draft', async () => {
+    savedScreenLayout = null;
+    screens = [{ id: 3, device_name: 'Sample wall', screen_width: 2560, screen_height: 1440, viewport_width: 960, viewport_height: 900, pixel_ratio: 2 }];
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    await click('#menu-button');
+    await tab('screens');
+    await until(() => evaluate('document.querySelector(".screen-preview").dataset.previewWidth==="960"'));
+    await click('[data-edit-screen-layout]');
+    await until(() => evaluate('document.querySelector("#remote-dashboard-layout select")?.disabled===false'));
+    assert.equal(await evaluate('document.querySelector(".dashboard-editor-frame").style.width'), '960px', 'Use CSS viewport width, not physical screen resolution');
+    await evaluate(`(()=>{
+      window.viewportEditor=document.querySelector('.dashboard-editor-frame');
+      const text=document.querySelector('#remote-dashboard-layout [name=text]');
+      text.value='large';text.dispatchEvent(new Event('change',{bubbles:true}));
+      document.querySelector('.dashboard-editor-frame').contentDocument.querySelector('[data-widget=weather] .grid-resize-bottom-right').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
+    })()`);
+    const draftPositions = await editorEvaluate('[...document.querySelectorAll(".visual-grid-tile")].map(node=>node.dataset.position)');
+    for (const [width, height] of [[1920, 1080], [960, 900], [640, 900], [1920, 720], [1920, 1080]]) {
+      Object.assign(screens[0], { viewport_width: width, viewport_height: height });
+      emitEvent('layout');
+      await until(() => evaluate(`document.querySelector(".dashboard-editor-frame").style.width==="${width}px" && document.querySelector(".dashboard-editor-frame").style.height==="${height}px" && document.querySelector(".screen-preview").dataset.previewWidth==="${width}" && document.querySelector(".screen-preview").dataset.previewHeight==="${height}"`));
+      assert.equal(await evaluate('document.querySelector(".dashboard-editor-frame")===window.viewportEditor'), true, 'Resize the existing editor rather than rebuilding it');
+      assert.equal(await evaluate('document.querySelector(".dashboard-editor-frame").style.height'), `${height}px`);
+      assert.equal(await evaluate('document.querySelector("iframe[data-preview-screen]").style.width'), `${width}px`);
+      assert.equal(await evaluate('document.querySelector("#remote-dashboard-layout [name=text]").value'), 'large');
+      assert.deepEqual(await editorEvaluate('[...document.querySelectorAll(".visual-grid-tile")].map(node=>node.dataset.position)'), draftPositions);
+      await until(() => editorEvaluate(`getComputedStyle(document.querySelector(".visual-grid-stage")).display==="${width <= 760 ? 'flex' : 'grid'}"`));
+      assert.match(await evaluate('document.querySelector(".grid-extra-tools summary").textContent'), new RegExp(`${width} × ${height}`));
+      await screenshot(`reported-viewport-${width}-${height}`);
+    }
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 1000, deviceScaleFactor: 1, mobile: false });
+    assert.equal(await evaluate('document.querySelector(".dashboard-editor-frame").style.width'), '1920px', 'Changing the admin window must not change the paired viewport');
+    await until(() => evaluate('(()=>{const scroll=document.querySelector(".visual-grid-scroll");return scroll.scrollWidth<=scroll.clientWidth})()'));
+    await evaluate('(()=>{const zoom=document.querySelector("[aria-label=\'Preview zoom\']");zoom.value="actual";zoom.dispatchEvent(new Event("change"))})()');
+    assert.equal(await evaluate('(()=>{const scroll=document.querySelector(".visual-grid-scroll");return scroll.scrollWidth>scroll.clientWidth})()'), true, '100% zoom still allows horizontal inspection');
+    failScreenMetricsLoad = true;
+    const failuresBefore = screenMetricsFailures;
+    Object.assign(screens[0], { viewport_width: 960, viewport_height: 900 });
+    emitEvent('layout');
+    await until(() => screenMetricsFailures > failuresBefore);
+    assert.equal(await evaluate('document.querySelector(".dashboard-editor-frame").style.width'), '1920px', 'Keep the last viewport when refresh fails');
+    failScreenMetricsLoad = false;
+    await click('[data-refresh-screen]');
+    await until(() => evaluate('document.querySelector(".dashboard-editor-frame").style.width==="960px"'));
+    assert.equal(await evaluate('document.querySelector("[aria-label=\'Preview zoom\']").value'), 'actual', 'Reports preserve the selected preview zoom');
+    assert.deepEqual(await editorEvaluate('[...document.querySelectorAll(".visual-grid-tile")].map(node=>node.dataset.position)'), draftPositions);
+    assert.equal(savedScreenLayout, null, 'Viewport reports must not save the draft');
+    await click('.screen-layout-workspace [aria-label="Cancel layout changes"]');
+    await click('[data-nav=home]');
+  });
   await t.test('adults edit remote layouts without changing their browser and displays cannot edit', async () => {
     screens = [{ id: 3, device_name: 'Sample wall', viewport_width: 1280, viewport_height: 720, pixel_ratio: 1 }];
     savedScreenLayout = { text: 'extra-large', density: 'comfortable', width: 'wide', forecast: 'expanded', cards: { weather: true, routines: true, chores: true, tokens: true } };
@@ -1261,14 +1465,14 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     await until(() => evaluate('document.querySelector("#remote-dashboard-layout select")?.disabled===false'));
     assert.equal(await evaluate('document.querySelectorAll("dialog[open]").length'), 0);
     assert.equal(await evaluate('!!document.querySelector("#settings-panel-screens .screen-card .screen-layout-workspace")'), true);
-    assert.equal(await evaluate('document.querySelector(".visual-grid-stage").style.width'), '1280px');
-    const remotePresentation = () => evaluate(`(()=>{
-      const stage=document.querySelector('.screen-layout-workspace .visual-grid-stage'),sample=stage.querySelector('[data-widget=routines] .visual-grid-sample'),card=sample.querySelector('.card'),days=stage.querySelector('.weather-days'),high=days.querySelector('strong');
-      return {text:getComputedStyle(sample).fontSize,padding:getComputedStyle(card).paddingTop,forecastGap:getComputedStyle(days).gap,forecastText:getComputedStyle(high).fontSize};
+    assert.equal(await evaluate('document.querySelector(".dashboard-editor-frame").style.width'), '1280px');
+    const remotePresentation = () => editorEvaluate(`(()=>{
+      const stage=document.querySelector('.visual-grid-stage'),card=stage.querySelector('[data-widget=routines]'),days=stage.querySelector('.weather-days'),high=days.querySelector('strong');
+      return {text:getComputedStyle(card).fontSize,padding:getComputedStyle(card).paddingTop,forecastGap:getComputedStyle(days).gap,forecastText:getComputedStyle(high).fontSize};
     })()`);
     assert.deepEqual(await remotePresentation(), { text: '20px', padding: '20px', forecastGap: '10px', forecastText: '25px' }, 'Remote samples render the selected screen preferences on entry');
     const adminPresentation = await evaluate('JSON.stringify([document.documentElement.dataset.dashboardText,document.documentElement.dataset.dashboardDensity,document.documentElement.dataset.dashboardForecast,getComputedStyle(document.documentElement).fontSize])');
-    await click('.screen-layout-workspace [data-widget=weather] .widget-settings-toggle');
+    await editorClick('[data-widget=weather] .widget-settings-toggle');
     for (const [name, value] of [['text', 'large'], ['density', 'compact'], ['forecast', 'compact']]) {
       await evaluate(`(()=>{const input=document.querySelector('.screen-layout-workspace [name=${name}]')||document.querySelector('.widget-settings-popover [name=${name}]');input.value=${JSON.stringify(value)};input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
     }
@@ -1279,61 +1483,53 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     await evaluate(`(()=>{const [text,density,forecast]=JSON.parse(${JSON.stringify(adminPresentation)});Object.assign(document.documentElement.dataset,{dashboardText:text,dashboardDensity:density,dashboardForecast:forecast})})()`);
     await evaluate('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
     for (const [key, column] of [['ArrowRight', '4'], ['ArrowLeft', '0'], ['ArrowRight', '4'], ['ArrowLeft', '0']]) {
-      await evaluate(`document.querySelector('.visual-grid-tile[data-widget=calendar] .grid-move-handle').dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(key)},bubbles:true}))`);
-      assert.equal(await evaluate('document.querySelector(".visual-grid-tile[data-widget=calendar]").dataset.position.split(",")[0]'), column, 'Keyboard movement can return to an empty edge');
+      await editorEvaluate(`document.querySelector('.visual-grid-tile[data-widget=calendar] .grid-move-handle').dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(key)},bubbles:true}))`);
+      assert.equal(await editorEvaluate('document.querySelector(".visual-grid-tile[data-widget=calendar]").dataset.position.split(",")[0]'), column, 'Keyboard movement can return to an empty edge');
     }
     for (const [direction, column] of [['right', '4'], ['left', '0']]) {
       await click(`[aria-label="Move ${direction} selected widget"]`);
-      assert.equal(await evaluate('document.querySelector(".visual-grid-tile[data-widget=calendar]").dataset.position.split(",")[0]'), column, 'Move buttons can return to an empty edge');
+      assert.equal(await editorEvaluate('document.querySelector(".visual-grid-tile[data-widget=calendar]").dataset.position.split(",")[0]'), column, 'Move buttons can return to an empty edge');
     }
-    const beforeDrag = await evaluate('document.querySelector(".visual-grid-tile[data-widget=weather]").dataset.position');
-    const calendarPosition = await evaluate('document.querySelector(".visual-grid-tile[data-widget=calendar]").dataset.position');
-    const drag = await evaluate(`(()=>{
-      const handle=document.querySelector('.visual-grid-tile[data-widget=weather] .grid-move-handle');
-      handle.scrollIntoView({block:'center'});const rect=handle.getBoundingClientRect();
-      return {x:rect.x+rect.width/2,y:rect.y+rect.height/2,step:6*72*document.querySelector('.visual-grid-stage').getBoundingClientRect().width/1280};
-    })()`);
+    const beforeDrag = await editorEvaluate('document.querySelector(".visual-grid-tile[data-widget=weather]").dataset.position');
+    const calendarPosition = await editorEvaluate('document.querySelector(".visual-grid-tile[data-widget=calendar]").dataset.position');
+    const drag = await editorPointer('.visual-grid-tile[data-widget=weather] .grid-move-handle');
+    drag.step *= 6;
     await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: drag.x, y: drag.y, button: 'left', clickCount: 1 });
     await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: drag.x, y: drag.y + drag.step, button: 'left', buttons: 1 });
     await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: drag.x, y: drag.y + drag.step, button: 'left', clickCount: 1 });
-    assert.notEqual(await evaluate('document.querySelector(".visual-grid-tile[data-widget=weather]").dataset.position'), beforeDrag);
-    const widgetOrder = () => evaluate('[...document.querySelectorAll(".visual-grid-tile")].filter(node=>node.dataset.widget!=="calendar").sort((a,b)=>parseInt(a.style.gridRow)-parseInt(b.style.gridRow)).map(node=>node.dataset.widget)');
+    assert.notEqual(await editorEvaluate('document.querySelector(".visual-grid-tile[data-widget=weather]").dataset.position'), beforeDrag);
+    const widgetOrder = () => editorEvaluate('[...document.querySelectorAll(".visual-grid-tile")].filter(node=>node.dataset.widget!=="calendar").sort((a,b)=>parseInt(a.style.gridRow)-parseInt(b.style.gridRow)).map(node=>node.dataset.widget)');
     assert.deepEqual(await widgetOrder(), ['routines', 'chores', 'weather', 'tokens']);
-    assert.equal(await evaluate('document.querySelector(".visual-grid-tile[data-widget=routines]").style.gridRowStart'), '1');
-    assert.equal(await evaluate('document.querySelector(".visual-grid-tile[data-widget=calendar]").dataset.position'), calendarPosition);
+    assert.equal(await editorEvaluate('document.querySelector(".visual-grid-tile[data-widget=routines]").style.gridRowStart'), '1');
+    assert.equal(await editorEvaluate('document.querySelector(".visual-grid-tile[data-widget=calendar]").dataset.position'), calendarPosition);
     for (const [key, order] of [
       ['ArrowUp', ['routines', 'weather', 'chores', 'tokens']],
       ['ArrowDown', ['routines', 'chores', 'weather', 'tokens']],
     ]) {
-      await evaluate(`document.querySelector('.visual-grid-tile[data-widget=weather] .grid-move-handle').dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(key)},bubbles:true}))`);
+      await editorEvaluate(`document.querySelector('.visual-grid-tile[data-widget=weather] .grid-move-handle').dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(key)},bubbles:true}))`);
       assert.deepEqual(await widgetOrder(), order);
     }
-    const beforeResize = await evaluate('document.querySelector(".visual-grid-tile[data-widget=weather]").dataset.position');
-    await evaluate(`(()=>{
+    const beforeResize = await editorEvaluate('document.querySelector(".visual-grid-tile[data-widget=weather]").dataset.position');
+    await editorEvaluate(`(()=>{
       const handle=document.querySelector('.visual-grid-tile[data-widget=weather] .grid-resize-bottom-right');
       handle.focus();handle.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
     })()`);
-    assert.notEqual(await evaluate('document.querySelector(".visual-grid-tile[data-widget=weather]").dataset.position'), beforeResize);
-    await evaluate(`new Promise(resolve=>{
+    assert.notEqual(await editorEvaluate('document.querySelector(".visual-grid-tile[data-widget=weather]").dataset.position'), beforeResize);
+    await editorEvaluate(`new Promise(resolve=>{
       document.querySelector('.visual-grid-tile[data-widget=weather] .grid-resize-bottom-right').scrollIntoView({block:'center',behavior:'instant'});
       requestAnimationFrame(()=>requestAnimationFrame(resolve));
     })`);
-    const resize = await evaluate(`(()=>{
-      const handle=document.querySelector('.visual-grid-tile[data-widget=weather] .grid-resize-bottom-right');
-      const rect=handle.getBoundingClientRect();
-      if(!handle.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)))throw new Error('Resize handle is covered');
-      return {x:rect.x+rect.width/2,y:rect.y+rect.height/2,step:72*document.querySelector('.visual-grid-stage').getBoundingClientRect().width/1280};
-    })()`);
-    const beforeCornerDrag = await evaluate('document.querySelector(".visual-grid-tile[data-widget=weather]").dataset.position');
+    const resize = await editorPointer('.visual-grid-tile[data-widget=weather] .grid-resize-bottom-right');
+    const beforeCornerDrag = await editorEvaluate('document.querySelector(".visual-grid-tile[data-widget=weather]").dataset.position');
     await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: resize.x, y: resize.y, button: 'left', clickCount: 1 });
     await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: resize.x, y: resize.y - resize.step, button: 'left', buttons: 1 });
     await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: resize.x, y: resize.y - resize.step, button: 'left', clickCount: 1 });
-    assert.notEqual(await evaluate('document.querySelector(".visual-grid-tile[data-widget=weather]").dataset.position'), beforeCornerDrag);
+    assert.notEqual(await editorEvaluate('document.querySelector(".visual-grid-tile[data-widget=weather]").dataset.position'), beforeCornerDrag);
     await evaluate(`(()=>{
       const panel=document.querySelector('#remote-dashboard-layout'),text=panel.querySelector('[name=text]');
       text.value='large';text.dispatchEvent(new Event('change',{bubbles:true}));
     })()`);
-    await click('.screen-layout-workspace [data-widget-eye="chores"]');
+    await editorClick('[data-widget-eye="chores"]');
     failLayoutSave = true;
     await click('[data-remote-layout-save]');
     await until(() => evaluate('document.querySelector(".screen-layout-workspace>[role=status]").textContent.includes("failed")'));
@@ -1352,9 +1548,10 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
         assert.equal(await evaluate('document.documentElement.scrollWidth > innerWidth'), false);
         await evaluate('(()=>{const zoom=document.querySelector("[aria-label=\'Preview zoom\']");zoom.value="fit";zoom.dispatchEvent(new Event("change"))})()');
       }
-      await evaluate('document.querySelector(".screen-layout-workspace [data-widget=chores] .widget-settings-toggle").scrollIntoView({block:"center"})');
-      if (await evaluate('document.querySelector(".screen-layout-workspace [data-widget=chores] .widget-settings-toggle").getAttribute("aria-expanded")!=="true"')) await click('.screen-layout-workspace [data-widget="chores"] .widget-settings-toggle');
+      await editorEvaluate('document.querySelector("[data-widget=chores] .widget-settings-toggle").scrollIntoView({block:"center"})');
+      if (await editorEvaluate('document.querySelector("[data-widget=chores] .widget-settings-toggle").getAttribute("aria-expanded")!=="true"')) await editorClick('[data-widget="chores"] .widget-settings-toggle');
       assert.equal(await evaluate('(()=>{const rect=document.querySelector(".widget-settings-popover").getBoundingClientRect();return rect.left>=0&&rect.right<=innerWidth&&rect.top>=0&&rect.bottom<=innerHeight})()'), true);
+      assert.equal(await evaluate('getComputedStyle(document.querySelector(".widget-settings-popover")).fontSize'), '16px', 'External settings remain readable rather than shrinking with the frame');
       await screenshot(`inline-remote-screen-${width}`);
     }
     failLayoutSave = false;
@@ -1367,9 +1564,9 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     const savedPreferences = structuredClone(savedScreenLayout);
     await click('[data-edit-screen-layout]');
     await until(() => evaluate('document.querySelector("#remote-dashboard-layout select")?.disabled===false'));
-    assert.deepEqual(await widgetOrder(), ['routines', 'chores', 'weather', 'tokens']);
+    assert.deepEqual(await widgetOrder(), ['routines', 'weather', 'chores', 'tokens'], 'Reopening uses Home visibility compaction, keeping hidden widgets off canvas');
     assert.deepEqual(await remotePresentation(), { text: '18px', padding: '12px', forecastGap: '8px 4px', forecastText: '18px' }, 'Reopening renders saved presentation');
-    await evaluate("document.querySelector('.visual-grid-tile[data-widget=weather] .grid-move-handle').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true}))");
+    await editorEvaluate("document.querySelector('.visual-grid-tile[data-widget=weather] .grid-move-handle').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true}))");
     await evaluate('(()=>{const input=document.querySelector("#remote-dashboard-layout [name=text]");input.value="standard";input.dispatchEvent(new Event("change",{bubbles:true}))})()');
     assert.equal((await remotePresentation()).text, '16px');
     await click('.screen-layout-workspace [aria-label="Cancel layout changes"]');
@@ -1384,6 +1581,12 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     await send('Emulation.setVirtualTimePolicy', { policy: 'pauseIfNetworkFetchesPending', budget: 60000 });
     await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/?layout-admin-on-display=1#home` });
     await until(() => evaluate('document.querySelector("#home-edit-layout")?.hidden===false && document.body?.dataset.view==="home"'));
+    for (const [width, height] of [[960, 900], [1920, 1080], [1440, 1000]]) {
+      const reportsBefore = screenReports.length;
+      await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      await until(() => screenReports.length > reportsBefore && screenReports.at(-1).viewportWidth === width && screenReports.at(-1).viewportHeight === height);
+      assert.equal(screens[0].viewport_width, width, 'Adults signed in on paired displays still report viewport changes');
+    }
     await click('#home-edit-layout');
     await until(() => evaluate('document.querySelector("#remote-dashboard-layout select")?.disabled===false'));
     await evaluate(`(()=>{
@@ -1407,6 +1610,14 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     savedScreenLayout = { ...savedScreenLayout, text: 'extra-large' };
     emitEvent('layout');
     await until(() => evaluate('document.documentElement.dataset.dashboardText==="extra-large"'));
+    await send('Emulation.setVirtualTimePolicy', { policy: 'advance' });
+    await evaluate(`(()=>{
+      const frame=document.createElement('iframe');frame.id='unauthorized-editor';
+      frame.src='/?preview=1&screen=3&layoutEditor=1#home';document.body.append(frame);
+    })()`);
+    await until(() => evaluate('!!document.querySelector("#unauthorized-editor").contentWindow.familyHubPreviewEditor')).catch(async error => { throw new Error(`${error.message}: ${exceptions.join('; ')} ${await evaluate('document.querySelector("#unauthorized-editor").contentDocument.body?.innerText.slice(0,250)')}`); });
+    assert.match(await evaluate(`document.querySelector('#unauthorized-editor').contentWindow.familyHubPreviewEditor.ready.then(bridge=>bridge.attachPreview({},()=>{},null)).then(()=>'unexpected access',error=>error.message)`), /adult preview session/);
+    await evaluate('document.querySelector("#unauthorized-editor").remove()');
     assert.deepEqual(exceptions, []);
   });
   assert.deepEqual(exceptions, []);

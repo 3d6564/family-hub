@@ -7,6 +7,12 @@
 .appearance-dialog-heading .dialog-close{display:flex;align-items:center;justify-content:center;width:36px;min-height:36px;height:36px;padding:4px;border:0;border-radius:0;background:transparent;box-shadow:none}
 #app>header .header-actions .icon-button{width:44px;min-width:44px;height:44px;padding:10px;border:0;border-radius:0;background:transparent;box-shadow:none}
 .dashboard-layout-options{display:grid;gap:8px}
+.dashboard-editor-frame{display:block;border:0;transform-origin:top left}
+.layout-editor-preview .home-layout-actions{display:none!important}
+.layout-editor-preview #home-layout-tools{display:none!important}
+.layout-editor-preview,.layout-editor-preview body{scrollbar-width:none}
+.layout-editor-preview body{overflow:auto}
+.layout-editor-preview::-webkit-scrollbar,.layout-editor-preview body::-webkit-scrollbar{display:none}
 .home-layout-actions{display:flex;align-items:center;gap:6px}
 #app>header .home-layout-actions button{min-width:0;min-height:36px;padding:6px 8px;border-radius:4px;background:transparent;box-shadow:none;font-size:.9rem;letter-spacing:normal;white-space:nowrap}
 .home-layout-tools{position:fixed;z-index:80;width:440px;max-width:calc(100vw - 24px);max-height:70vh;overflow:auto;padding:12px;margin:0;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:6px;box-shadow:0 6px 24px #0003}
@@ -99,46 +105,7 @@ html[data-dashboard-forecast="expanded"] #weather-card .weather-day small{font-s
 .widget-settings-fields input:not([type="checkbox"]),.widget-settings-fields select{width:100%;min-width:0;min-height:40px}
 .widget-settings-fields input[type="checkbox"]{min-height:20px;width:20px;height:20px;appearance:auto;accent-color:var(--accent)}
 body[data-view="settings"] .widget-settings-popover{background:var(--settings-surface);color:var(--settings-text);--paper:var(--settings-surface);--control:var(--settings-surface);--line:var(--settings-border);--muted:var(--settings-muted)}
-.visual-grid-sample{height:100%;overflow:hidden;pointer-events:none}
-.visual-grid-sample>.card{display:block!important;position:static!important;width:100%;height:100%;margin:0;padding:10px;border:0;box-shadow:none}
-/* Remote samples use a screen-local text unit because rem follows the admin document. */
-.visual-grid-stage[data-dashboard-text]{--dashboard-rem:16px}
-.visual-grid-stage[data-dashboard-text="large"]{--dashboard-rem:18px}
-.visual-grid-stage[data-dashboard-text="extra-large"]{--dashboard-rem:20px}
-.visual-grid-stage[data-dashboard-text] .visual-grid-sample{font-size:var(--dashboard-rem);line-height:1.35}
-.visual-grid-stage[data-dashboard-text] .visual-grid-sample>.card{padding:12px}
-.visual-grid-stage[data-dashboard-density="comfortable"] .visual-grid-sample>.card{padding:20px}
-.visual-grid-stage[data-dashboard-text] .visual-grid-sample .check-row{min-height:44px;padding:2px 0;border-bottom:0}
-.visual-grid-stage[data-dashboard-text] .visual-grid-sample .routine-period summary{min-height:44px;padding:2px 4px}
-.visual-grid-stage[data-dashboard-text][data-compact-rows="true"] .visual-grid-sample .routine-period summary,
-.visual-grid-stage[data-dashboard-density="compact"][data-compact-rows="true"] .visual-grid-sample .check-row{min-height:28px}
-.visual-grid-stage[data-dashboard-density="comfortable"] .visual-grid-sample .check-row{min-height:48px}
-.visual-grid-stage[data-dashboard-text] .visual-grid-sample h2{font-size:calc(var(--dashboard-rem)*1.15)}
-.visual-grid-stage[data-dashboard-text] .visual-grid-sample h3{font-size:calc(var(--dashboard-rem)*.9)}
-.visual-grid-stage[data-dashboard-text] .visual-grid-sample .section-head h1{font-size:calc(var(--dashboard-rem)*1.8)}
-.visual-grid-stage[data-dashboard-text][data-viewport-wide="false"] .visual-grid-sample .section-head h1{font-size:calc(var(--dashboard-rem)*1.45)}
-.visual-grid-stage[data-dashboard-text] .visual-grid-sample .eyebrow{font-size:calc(var(--dashboard-rem)*.78)}
-.visual-grid-stage[data-dashboard-text] .visual-grid-sample .card-title span{font-size:calc(var(--dashboard-rem)*.75)}
-.visual-grid-stage[data-dashboard-text] .visual-grid-sample .weekdays div{font-size:calc(var(--dashboard-rem)*.8)}
-.visual-grid-stage[data-dashboard-text] .visual-grid-sample .event{font-size:calc(var(--dashboard-rem)*.7)}
-.visual-grid-stage[data-dashboard-text] .visual-grid-sample .event-time{font-size:calc(var(--dashboard-rem)*.72)}
-.visual-grid-stage[data-dashboard-text] .visual-grid-sample .empty{font-size:calc(var(--dashboard-rem)*.9)}
-.visual-grid-stage[data-dashboard-text] .weather-days{grid-template-columns:repeat(auto-fit,minmax(min(100%,calc(var(--dashboard-rem)*3.3)),1fr));gap:8px 4px}
-.visual-grid-stage[data-dashboard-text] .visual-grid-sample .weather-now{font-size:calc(var(--dashboard-rem)*1.55)}
-.visual-grid-stage[data-dashboard-text] .visual-grid-sample .weather-now small{font-size:calc(var(--dashboard-rem)*.72)}
-.visual-grid-stage[data-dashboard-text] .weather-day{font-size:calc(var(--dashboard-rem)*.84);overflow-wrap:anywhere}
-.visual-grid-stage[data-dashboard-text] .weather-day strong{font-size:var(--dashboard-rem)}
-.visual-grid-stage[data-dashboard-text] .weather-day small{font-size:calc(var(--dashboard-rem)*.78)}
-.visual-grid-stage[data-dashboard-forecast="expanded"] .weather-days{grid-template-columns:repeat(auto-fit,minmax(min(100%,calc(var(--dashboard-rem)*6)),1fr));gap:10px}
-.visual-grid-stage[data-dashboard-forecast="expanded"] .weather-day{padding:6px;border-bottom:1px solid var(--line);gap:4px;font-size:var(--dashboard-rem)}
-.visual-grid-stage[data-dashboard-forecast="expanded"] .weather-day strong{font-size:calc(var(--dashboard-rem)*1.25)}
-.visual-grid-stage[data-dashboard-forecast="expanded"] .weather-day small{font-size:calc(var(--dashboard-rem)*.9)}
-.visual-grid-stage[data-viewport-wide="true"] .visual-grid-sample>.calendar{display:flex!important;flex-direction:column}
-.visual-grid-stage[data-viewport-wide="true"] .desktop-calendar{display:flex!important;flex:1;min-height:0;flex-direction:column}
-.visual-grid-stage[data-viewport-wide="true"] .month-grid{flex:1;min-height:0}
-.visual-grid-stage[data-viewport-wide="true"] .month-agenda{display:none!important}
-.visual-grid-stage[data-viewport-wide="false"] .desktop-calendar{display:none!important}
-.visual-grid-stage[data-viewport-wide="false"] .month-agenda{display:block!important}
+.home-layout-workspace [aria-label="Preview zoom"]{display:none}
 .visual-grid-tools{display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:6px 0}
 .visual-grid-tools select{max-width:100%}
 .grid-extra-tools{margin:0}
@@ -149,7 +116,6 @@ body[data-home-editing] #app .dashboard-grid>.calendar{display:flex!important}
 .visual-grid-stage .widget-edit-toolbar button{padding:8px}
 body[data-home-editing] #app .dashboard-grid>.card[data-editor-omitted="true"]{display:none!important}
 .visual-grid-stage>.card>.card-title>span,.visual-grid-stage>.calendar>.section-head>.month-actions{visibility:hidden}
-.visual-grid-stage .visual-grid-sample .card-title>span,.visual-grid-stage .visual-grid-sample .calendar>.section-head>.month-actions{visibility:hidden}
 .grid-visibility-list{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0}
 .grid-visibility-list>p{width:100%;margin:0;font-size:.9rem;font-weight:600}
 .grid-visibility-list button[aria-checked="false"]{color:var(--muted);text-decoration:line-through}

@@ -177,52 +177,21 @@ export function createDashboardGrid() {
   return {
     update(value, visibility = {}) { grid = normalizeDashboardGrid(value) || defaultDashboardGrid(); cards = { ...visibility }; render(); },
     element: () => stage,
-    /** Copy visible content for the editor; omit forms, identifiers, and interactive controls. */
-    sample(id) {
-      const source = widgets.find(widget => widget.id === id)?.node;
-      if (!source) return document.createElement('div');
-      const copy = source.cloneNode(true);
-      copy.hidden = false;
-      copy.removeAttribute('style');
-      copy.removeAttribute('id');
-      copy.removeAttribute('data-grid-widget');
-      for (const node of copy.querySelectorAll('form,details.adult-only,.adult-only,.widget-layout-edit')) node.remove();
-      for (const node of copy.querySelectorAll('.routine-period')) node.open = true;
-      for (const node of copy.querySelectorAll('[id]')) node.removeAttribute('id');
-      for (const node of copy.querySelectorAll('button,input,select,a')) {
-        node.setAttribute('tabindex', '-1');
-        if ('disabled' in node) node.disabled = true;
-      }
-      copy.inert = true;
-      return copy;
-    },
   };
 }
 
-/** Attach Home or remote-screen editing with anchored settings and draft visibility controls.
+/** Attach editing to the live Home widgets with anchored settings and draft visibility controls.
  * Return draft, visibility, disabled, and cleanup controls; callers own Save and Cancel.
+ * An optional overlay supplies the settings document and anchor coordinates for a scaled frame.
  */
-export function createVisualGridEditor({ parent, grid, viewport, sample, onChange, liveStage = null, configure = () => {}, onVisibility = () => {}, initialCards = {} }) {
+export function createVisualGridEditor({ parent, grid, onChange, liveStage, configure = () => {}, onVisibility = () => {}, initialCards = {}, overlay }) {
   const shell = document.createElement('section');
   shell.className = 'visual-grid-editor';
   const help = document.createElement('p');
   help.textContent = 'Drag handles to move; drag corners to resize. Arrow keys also work on handles. Use the eye to hide or show a widget; use its cog for settings.';
-  const width = Math.max(320, Math.min(3840, Number(viewport?.width) || 1280));
-  const height = Math.max(320, Math.min(2160, Number(viewport?.height) || 720));
-  const scroll = document.createElement('div');
-  scroll.className = 'visual-grid-scroll';
-  const holder = document.createElement('div');
-  const stage = liveStage || document.createElement('div');
+  const stage = liveStage;
   stage.classList.add('visual-grid-stage');
-  stage.dataset.viewportWide = String(width > 760);
-  if (!liveStage) {
-    stage.dataset.compactRows = String(width >= 1200 && height >= 800);
-    stage.style.width = `${width}px`;
-    stage.style.minHeight = `${height}px`;
-    stage.style.setProperty('--viewport-height', `${height}px`);
-    holder.append(stage);
-  }
-  scroll.append(holder);
+  stage.dataset.viewportWide = String(innerWidth > 760);
   const status = document.createElement('p');
   status.setAttribute('role', 'status');
   const tools = document.createElement('div');
@@ -253,18 +222,17 @@ export function createVisualGridEditor({ parent, grid, viewport, sample, onChang
   const extra = document.createElement('details');
   extra.className = 'grid-extra-tools';
   const summary = document.createElement('summary');
-  summary.textContent = liveStage ? 'Move and size controls' : `Screen workspace · ${width} × ${height}`;
+  summary.textContent = 'Move and size controls';
   extra.append(summary, help, tools);
   shell.append(extra);
-  if (!liveStage) shell.append(scroll);
   shell.append(status);
   parent.append(shell);
-  let original = normalizeDashboardGrid(grid) || defaultDashboardGrid(), scale = 1, disabled = false, gesture = null, moved = false;
-  const available = Object.fromEntries(original.map(item => [item.id, !liveStage || ![...stage.children].find(node => node.dataset.gridWidget === item.id).hidden]));
+  let original = normalizeDashboardGrid(grid) || defaultDashboardGrid(), disabled = false, gesture = null, moved = false;
+  const available = Object.fromEntries(original.map(item => [item.id, ![...stage.children].find(node => node.dataset.gridWidget === item.id).hidden]));
   const effectiveVisibility = next => Object.fromEntries(original.map(item => [item.id, item.id === 'calendar' || (next[item.id] !== false && available[item.id])]));
   const startingVisibility = effectiveVisibility(initialCards);
-  let value = liveStage ? editingDashboardGrid(original, startingVisibility) : original;
-  const omitted = new Set(liveStage ? original.filter(item => !startingVisibility[item.id]).map(item => item.id) : []);
+  let value = editingDashboardGrid(original, startingVisibility);
+  const omitted = new Set(original.filter(item => !startingVisibility[item.id]).map(item => item.id));
   const tiles = new Map();
   const cleanup = [];
   const panels = new Map(), eyes = new Map();
@@ -292,7 +260,7 @@ export function createVisualGridEditor({ parent, grid, viewport, sample, onChang
     visibilityList.append(button);
     visibilityButtons.set(id, button);
   }
-  if (liveStage) shell.prepend(visibilityList);
+  shell.prepend(visibilityList);
   const popover = document.createElement('section');
   popover.id = `widget-settings-popover-${++settingsCount}`;
   popover.className = 'widget-settings-popover';
@@ -312,7 +280,11 @@ export function createVisualGridEditor({ parent, grid, viewport, sample, onChang
   popoverHeader.append(popoverTitle, popoverClose);
   const popoverBody = document.createElement('div');
   popover.append(popoverHeader, popoverBody);
-  document.body.append(popover);
+  const overlayDocument = overlay?.document || document;
+  const overlayWindow = overlayDocument.defaultView;
+  const eventDocuments = [...new Set([document, overlayDocument])];
+  const eventWindows = [...new Set([window, overlayWindow])];
+  overlayDocument.body.append(popover);
   function closeSettings(restoreFocus = false) {
     if (!openSettings) return;
     const { id, cog } = openSettings;
@@ -327,13 +299,13 @@ export function createVisualGridEditor({ parent, grid, viewport, sample, onChang
   /** Keep settings inside the visible viewport and prefer the roomier side of the cog. */
   function positionSettings() {
     if (!openSettings) return;
-    const viewport = window.visualViewport;
+    const viewport = overlayWindow.visualViewport;
     const left = (viewport?.offsetLeft || 0) + 12;
     const topEdge = (viewport?.offsetTop || 0) + 12;
-    const right = left + (viewport?.width || innerWidth) - 24;
-    const nav = innerWidth <= 760 ? document.querySelector('#app>nav')?.getBoundingClientRect() : null;
-    const bottom = Math.min(topEdge + (viewport?.height || innerHeight) - 24, nav?.height ? nav.top - 12 : Infinity);
-    const anchor = openSettings.cog.getBoundingClientRect();
+    const right = left + (viewport?.width || overlayWindow.innerWidth) - 24;
+    const nav = overlayWindow.innerWidth <= 760 ? overlayDocument.querySelector('#app>nav')?.getBoundingClientRect() : null;
+    const bottom = Math.min(topEdge + (viewport?.height || overlayWindow.innerHeight) - 24, nav?.height ? nav.top - 12 : Infinity);
+    const anchor = overlay ? overlay.anchorRect(openSettings.cog) : openSettings.cog.getBoundingClientRect();
     if (!openSettings.position && (anchor.bottom < topEdge || anchor.top > bottom || anchor.right < left || anchor.left > right)) { closeSettings(); return; }
     const above = Math.max(0, anchor.top - 8 - topEdge);
     const below = Math.max(0, bottom - anchor.bottom - 8);
@@ -377,14 +349,18 @@ export function createVisualGridEditor({ parent, grid, viewport, sample, onChang
     if (openSettings && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeSettings(true); }
   }
   popoverClose.onclick = () => closeSettings(true);
-  document.addEventListener('pointerdown', outsideSettings, true);
-  document.addEventListener('click', outsideSettings, true);
-  document.addEventListener('focusin', outsideSettings);
-  document.addEventListener('keydown', escapeSettings, true);
-  window.addEventListener('resize', positionSettings);
-  window.addEventListener('scroll', positionSettings, true);
-  window.visualViewport?.addEventListener('resize', positionSettings);
-  window.visualViewport?.addEventListener('scroll', positionSettings);
+  for (const target of eventDocuments) {
+    target.addEventListener('pointerdown', outsideSettings, true);
+    target.addEventListener('click', outsideSettings, true);
+    target.addEventListener('focusin', outsideSettings);
+    target.addEventListener('keydown', escapeSettings, true);
+  }
+  for (const target of eventWindows) {
+    target.addEventListener('resize', positionSettings);
+    target.addEventListener('scroll', positionSettings, true);
+    target.visualViewport?.addEventListener('resize', positionSettings);
+    target.visualViewport?.addEventListener('scroll', positionSettings);
+  }
   const popoverSize = new ResizeObserver(positionSettings);
   popoverSize.observe(popover);
   function announce(id) {
@@ -392,11 +368,7 @@ export function createVisualGridEditor({ parent, grid, viewport, sample, onChang
     status.textContent = `${widgetNames[id]}: column ${item.x + 1}, row ${item.y + 1}, width ${item.w}, height ${item.h}. Unsaved.`;
   }
   function fit() {
-    if (liveStage) { scale = 1; stage.dataset.viewportWide = String(innerWidth > 760); return; }
-    scale = zoom.value === 'actual' ? 1 : Math.min(1, (scroll.clientWidth || width) / width);
-    stage.style.transform = `scale(${scale})`;
-    holder.style.height = `${stage.offsetHeight * scale}px`;
-    holder.style.width = `${width * scale}px`;
+    stage.dataset.viewportWide = String(innerWidth > 760);
   }
   function render() {
     const order = [...value].sort((a, b) => a.y - b.y || a.x - b.x);
@@ -461,9 +433,8 @@ export function createVisualGridEditor({ parent, grid, viewport, sample, onChang
     });
     button.addEventListener('pointermove', event => {
       if (!gesture || gesture.id !== event.pointerId || disabled) return;
-      const currentWidth = liveStage ? stage.clientWidth : width;
-      const dx = Math.round((event.clientX - gesture.x) / (((currentWidth + gap) / columns) * scale));
-      const dy = Math.round((event.clientY - gesture.y) / ((rowHeight + gap) * scale));
+      const dx = Math.round((event.clientX - gesture.x) / ((stage.clientWidth + gap) / columns));
+      const dy = Math.round((event.clientY - gesture.y) / (rowHeight + gap));
       change(item.id, adjustment(gesture.item, kind, corner, dx, dy), gesture.base, kind);
     });
     button.addEventListener('pointerup', () => { tiles.get(item.id).removeAttribute('data-widget-dragging'); gesture = null; });
@@ -483,7 +454,7 @@ export function createVisualGridEditor({ parent, grid, viewport, sample, onChang
     return { x, y, w: left ? item.w + item.x - x : item.w + dx, h: top ? item.h + item.y - y : item.h + dy };
   }
   for (const item of value) {
-    const tile = liveStage ? [...stage.children].find(node => node.dataset.gridWidget === item.id) : document.createElement('article');
+    const tile = [...stage.children].find(node => node.dataset.gridWidget === item.id);
     tile.classList.add('visual-grid-tile');
     tile.dataset.widget = item.id;
     tile.dataset.editorOmitted = String(omitted.has(item.id));
@@ -553,18 +524,10 @@ export function createVisualGridEditor({ parent, grid, viewport, sample, onChang
       positionSettings();
       settings.querySelector('input,select')?.focus({ preventScroll: true });
     };
-    if (liveStage) {
-      const original = [...tile.children].map(node => [node, node.inert]);
-      original.forEach(([node]) => { node.inert = true; });
-      cleanup.push(() => original.forEach(([node, inert]) => { node.inert = inert; }));
-      tile.prepend(title);
-    } else {
-      const content = document.createElement('div');
-      content.className = 'visual-grid-sample';
-      content.append(sample(item.id));
-      tile.append(title, content);
-      stage.append(tile);
-    }
+    const original = [...tile.children].map(node => [node, node.inert]);
+    original.forEach(([node]) => { node.inert = true; });
+    cleanup.push(() => original.forEach(([node, inert]) => { node.inert = inert; }));
+    tile.prepend(title);
     const corners = ['top-left', 'top-right', 'bottom-left', 'bottom-right'].map(corner => handle(item, 'resize', corner));
     tile.append(...corners);
     cleanup.push(() => { title.remove(); settings.remove(); corners.forEach(node => node.remove()); tile.classList.remove('visual-grid-tile'); tile.style.removeProperty('order'); tile.removeAttribute('data-widget'); tile.removeAttribute('data-position'); tile.removeAttribute('data-widget-enabled'); tile.removeAttribute('data-editor-omitted'); });
@@ -572,12 +535,12 @@ export function createVisualGridEditor({ parent, grid, viewport, sample, onChang
     panels.set(item.id, settings);
   }
   const observer = new ResizeObserver(fit);
-  observer.observe(liveStage || scroll);
+  observer.observe(stage);
   function setCards(next) {
     let restored = false;
     for (const id of omitted) if (next[id] !== false && available[id]) { omitted.delete(id); restored = true; }
     visibility = { ...next };
-    if (restored && liveStage) value = editingDashboardGrid(moved ? value : original, effectiveVisibility(next));
+    if (restored) value = editingDashboardGrid(moved ? value : original, effectiveVisibility(next));
     for (const [id, tile] of tiles) {
       tile.dataset.editorOmitted = String(omitted.has(id));
       const visible = id === 'calendar' || next[id] !== false;
@@ -601,19 +564,11 @@ export function createVisualGridEditor({ parent, grid, viewport, sample, onChang
     value: () => value.map(item => ({ ...item })),
     update(next) {
       original = normalizeDashboardGrid(next) || defaultDashboardGrid();
-      value = liveStage ? editingDashboardGrid(original, effectiveVisibility(visibility)) : original;
+      value = editingDashboardGrid(original, effectiveVisibility(visibility));
       moved = false;
       render();
     },
     cards: setCards,
-    /** Render remote samples with screen-specific preferences without changing the admin page. */
-    presentation(preferences) {
-      if (liveStage) return;
-      for (const key of ['density', 'text', 'forecast']) {
-        stage.dataset[`dashboard${key[0].toUpperCase()}${key.slice(1)}`] = preferences[key];
-      }
-      render();
-    },
     disabled(next) {
       disabled = next;
       if (next) closeSettings();
@@ -622,14 +577,18 @@ export function createVisualGridEditor({ parent, grid, viewport, sample, onChang
     },
     destroy() {
       closeSettings();
-      document.removeEventListener('pointerdown', outsideSettings, true);
-      document.removeEventListener('click', outsideSettings, true);
-      document.removeEventListener('focusin', outsideSettings);
-      document.removeEventListener('keydown', escapeSettings, true);
-      window.removeEventListener('resize', positionSettings);
-      window.removeEventListener('scroll', positionSettings, true);
-      window.visualViewport?.removeEventListener('resize', positionSettings);
-      window.visualViewport?.removeEventListener('scroll', positionSettings);
+      for (const target of eventDocuments) {
+        target.removeEventListener('pointerdown', outsideSettings, true);
+        target.removeEventListener('click', outsideSettings, true);
+        target.removeEventListener('focusin', outsideSettings);
+        target.removeEventListener('keydown', escapeSettings, true);
+      }
+      for (const target of eventWindows) {
+        target.removeEventListener('resize', positionSettings);
+        target.removeEventListener('scroll', positionSettings, true);
+        target.visualViewport?.removeEventListener('resize', positionSettings);
+        target.visualViewport?.removeEventListener('scroll', positionSettings);
+      }
       popoverSize.disconnect(); popover.remove();
       observer.disconnect(); cleanup.forEach(work => work()); stage.classList.remove('visual-grid-stage'); shell.remove();
     },

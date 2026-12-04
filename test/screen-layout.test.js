@@ -57,6 +57,16 @@ test('screen layouts require adult writes, isolate households, and survive scree
   assert.equal((await request(route, adult, 'user', layout)).status, 200);
   assert.deepEqual(await (await request('/api/device/layout', device, 'device')).json(), { layout });
   assert.deepEqual(await (await request('/api/device/layout', otherDevice, 'device')).json(), { layout: null });
+  const events = await fetch(base + '/api/events/stream', { headers: { cookie: `family_user_session=${adult}` }, signal: AbortSignal.timeout(5000) });
+  const reader = events.body.getReader();
+  assert.match(new TextDecoder().decode((await reader.read()).value), /event: ready/);
+  const metrics = { screenWidth: 2560, screenHeight: 1440, viewportWidth: 960, viewportHeight: 900, pixelRatio: 2 };
+  const reported = await fetch(base + '/api/device/screen', { method: 'POST', headers: { cookie: `family_device_session=${device}`, origin: base, 'x-csrf-token': '1', 'content-type': 'application/json' }, body: JSON.stringify(metrics) });
+  assert.equal(reported.status, 200);
+  assert.match(new TextDecoder().decode((await reader.read()).value), /event: layout/, 'Notify previews when the paired viewport changes');
+  await reader.cancel();
+  assert.deepEqual((await (await request(route, adult)).json()).viewport, { width: 960, height: 900 });
+  assert.deepEqual((await (await request('/api/device/layout', device, 'device')).json()).layout, layout, 'Viewport reports do not rewrite layouts');
   assert.equal((await request('/api/device/layout', adult)).status, 403);
   const pairing = createDisplayPairing(db);
   assert.equal(approveDisplayPairing(db, home, pairing.code, 'Ignored', id), true);

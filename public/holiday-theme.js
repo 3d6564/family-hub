@@ -166,6 +166,8 @@ export function setupHolidayDecoration() {
   const root = document.documentElement;
   const ornament = document.querySelector('#holiday-ornament');
   if (!ornament) return;
+  // Keep decoration styling separate from the identifier used to find this element.
+  ornament.classList.add('holiday-ornament');
   ornament.setAttribute('aria-hidden', 'true');
   const pumpkin = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   pumpkin.setAttribute('class', 'ornament ornament-halloween');

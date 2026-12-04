@@ -407,11 +407,15 @@ export function createApp(db, dependencies = {}) {
   });
   app.post('/api/device/screen', (req, res) => {
     const token = parseCookies(req.headers.cookie)[DEVICE_COOKIE];
-    const device = token && db.prepare("SELECT id,household_id FROM sessions WHERE token_hash=? AND kind='device' AND expires_at>?").get(digest(token), new Date().toISOString());
+    const device = token && db.prepare("SELECT id,household_id,screen_width,screen_height,viewport_width,viewport_height,pixel_ratio FROM sessions WHERE token_hash=? AND kind='device' AND expires_at>?").get(digest(token), new Date().toISOString());
     if (!device) return res.status(403).json({ error: 'A paired display is required.' });
     const metrics = screenMetrics(req.body);
     if (!metrics) return res.status(400).json({ error: 'The screen dimensions are invalid.' });
     db.prepare('UPDATE sessions SET screen_width=?,screen_height=?,viewport_width=?,viewport_height=?,pixel_ratio=?,last_seen_at=CURRENT_TIMESTAMP WHERE id=? AND household_id=?').run(metrics.screenWidth, metrics.screenHeight, metrics.viewportWidth, metrics.viewportHeight, metrics.pixelRatio, device.id, device.household_id);
+    if (device.screen_width !== metrics.screenWidth || device.screen_height !== metrics.screenHeight ||
+      device.viewport_width !== metrics.viewportWidth || device.viewport_height !== metrics.viewportHeight || device.pixel_ratio !== metrics.pixelRatio) {
+      emit(device.household_id, 'layout');
+    }
     res.json({ ok: true });
   });
   app.get('/api/devices', requireAdult, (req, res) => res.json(db.prepare("SELECT id,device_name,screen_width,screen_height,viewport_width,viewport_height,pixel_ratio,last_seen_at,created_at,expires_at FROM sessions WHERE household_id=? AND kind='device' ORDER BY created_at DESC").all(req.auth.household_id)));

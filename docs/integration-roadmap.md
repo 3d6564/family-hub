@@ -24,6 +24,15 @@ Keep one settings tab for each independently configured household concern:
   starts at the current viewing positions; saved grid coordinates change only
   after a move, resize, or reset. Widgets already hidden or unavailable stay off
   the canvas and can be managed from Layout options without shifting visible widgets.
+  Changed screen metrics notify the household through the existing layout event.
+  Screens refreshes dimensions in place, including open editor canvases, without
+  replacing drafts. CSS viewport dimensions take priority over physical pixels;
+  admin window resizing changes preview zoom, not the selected screen dimensions.
+  Remote editing uses the actual Home renderer in a same-origin frame, not
+  copies of widgets from the Settings page. Its adult-only editing connection
+  keeps drafts inside the frame until the parent explicitly saves through the
+  existing API. Readable move controls and settings popovers remain outside the
+  scaled frame. Frame loading failures can be cancelled and retried.
 - **Calendars**: saved private or public iCal feeds, Google calendars, account connections, and the week-start preference.
 - **Routines**: household start times for Morning, Afternoon, and Bedtime.
 - **Weather**: forecast visibility, location, units, day count, refresh interval, display choices, and one saved key per provider.
