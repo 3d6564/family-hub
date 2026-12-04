@@ -28,7 +28,10 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
   const pairingRequests = [];
   let displayMode = false, failListSave = false, listStale = false;
   let routineDone = false, choreDone = false, dashboardReads = 0, routineToggles = 0, choreToggles = 0, holdTaskToggle = null;
+  let dashboardWeather = null;
+  let savedScreenLayout = null, failLayoutSave = false, pairedScreenId = null;
   const eventStreams = new Set();
+  let layoutDisplayConnected = false;
   const emitEvent = name => { for (const stream of eventStreams) stream.write(`event: ${name}\ndata: {}\n\n`); };
   let anylist = { keyReady: true, connected: false, enabled: false, listId: '', listIds: [], lists: [], state: 'unconfigured', lastSuccessAt: null };
   let listItems = [{ id: 'milk', name: 'Milk', notes: '', quantity: '2', quantityUnit: 'L', checked: false }, { id: 'bread', name: 'Bread', notes: '', quantity: '', checked: true }];
@@ -46,16 +49,16 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
   let screens = [{ id: 3, device_name: 'Sample screen', last_seen_at: '2026-10-25 12:00:00', screen_width: 1280, screen_height: 720, viewport_width: 1280, viewport_height: 720, pixel_ratio: 1 }];
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost'), route = url.pathname;
-    if (route === '/api/events/stream') { eventStreams.add(res); req.on('close', () => eventStreams.delete(res)); res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write('event: ready\ndata: {}\n\n'); return; }
+    if (route === '/api/events/stream') { eventStreams.add(res); if (req.headers.referer?.includes('layout-display=1')) layoutDisplayConnected = true; req.on('close', () => eventStreams.delete(res)); res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write('event: ready\ndata: {}\n\n'); return; }
     const json = (body, code = 200) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
     let body = {};
     if (['POST', 'PUT', 'PATCH'].includes(req.method)) { let text = ''; for await (const chunk of req) text += chunk; body = JSON.parse(text || '{}'); }
     if (route === '/api/setup') return json({ needsSetup: false });
-    if (route === '/api/me') return json({ user: displayMode ? null : { id: 1, name: 'Sample adult', role: 'adult' }, device: displayMode ? 'Sample wall' : null, household });
+    if (route === '/api/me') return json({ user: displayMode ? null : { id: 1, name: 'Sample adult', role: 'adult' }, device: displayMode ? 'Sample wall' : null, screenId: pairedScreenId, household });
     if (route === '/api/version') return json({ version: 'sample-deployment' });
     if (route === '/api/release') return json({ version: '0.3.3', channel: 'release' });
     if (route === '/api/dashboard') dashboardReads += 1;
-    if (route === '/api/dashboard') return failDashboardLoad ? json({ error: 'Sample dashboard unavailable.' }, 503) : json({ today: '2026-10-25', routines: [{ id: 1, title: 'Read together', child_id: 2, child_name: 'Sample child', period: 'bedtime', completed: routineDone }], chores: [{ id: 1, title: 'Set the table', assignee_name: 'Sample child', reward_quarters: 2, completed: choreDone }], plans: [], weather: null });
+    if (route === '/api/dashboard') return failDashboardLoad ? json({ error: 'Sample dashboard unavailable.' }, 503) : json({ today: '2026-10-25', routines: [{ id: 1, title: 'Read together', child_id: 2, child_name: 'Sample child', period: 'bedtime', completed: routineDone }], chores: [{ id: 1, title: 'Set the table', assignee_name: 'Sample child', reward_quarters: 2, completed: choreDone }], plans: [], weather: dashboardWeather });
     if (route === '/api/calendar/events') return json({ events: [], errors: [] });
     if (route === '/api/tokens') return json({ people: [] });
     if (route === '/api/routines' && req.method === 'GET') return json([{ id: 1, title: 'Read together', child_ids: [2], child_names: 'Sample child', days: '0,1,2,3,4,5,6', period: 'morning' }]);
@@ -123,6 +126,15 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     if (route.match(/^\/api\/calendar\/feeds\/\d+$/) && req.method === 'DELETE') { const id = Number(route.split('/').at(-1)); feeds = feeds.filter(feed => feed.id !== id); res.writeHead(204); return res.end(); }
     if (route === '/api/calendar/feed-order' && req.method === 'PUT') { feeds = body.ids.map(id => feeds.find(feed => feed.id === id)).filter(Boolean); return json({ ok: true }); }
     if (route === '/api/devices') return json(screens);
+    if (route === '/api/device/layout') return json({ layout: savedScreenLayout });
+    if (route === '/api/devices/3/layout') {
+      if (req.method === 'PUT') {
+        if (failLayoutSave) return json({ error: 'Sample layout save failed. Retry.' }, 503);
+        savedScreenLayout = body;
+        emitEvent('layout');
+      }
+      return json({ layout: savedScreenLayout, viewport: { width: 1280, height: 720 } });
+    }
     if (route === '/api/screens/pair') { pairingRequests.push(body); return failScreenPair ? json({ error: 'Sample code expired. Enter the new code.' }, 400) : json({ ok: true }); }
     if (route === '/api/devices/3' && req.method === 'DELETE') { screenDeletes += 1; screens = []; res.writeHead(204); return res.end(); }
     if (route === '/api/household/token-board') { tokenSaves += 1; household.tokenBoardEnabled = body.enabled; return json({ tokenBoardEnabled: body.enabled }); }
@@ -682,10 +694,10 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     }
   });
 
-  await t.test('calendar sidebar rows use compact wide-layout spacing and keep 44px rows elsewhere', async () => {
-    await click('[data-nav="calendar"]');
-    await until(() => evaluate('!!document.querySelector("aside [data-chore]") && !!document.querySelector("aside .routine-period summary")'));
-    const sidebar = () => evaluate('(()=>{const row=document.querySelector("aside [data-chore]").closest(".check-row"),heading=document.querySelector("aside .routine-period summary");return {innerWidth,innerHeight,chorePadding:parseFloat(getComputedStyle(row).paddingTop),choreHeight:row.getBoundingClientRect().height,headingHeight:heading.getBoundingClientRect().height}})()');
+  await t.test('Home rows use compact wide-layout spacing and keep 44px rows elsewhere', async () => {
+    await click('[data-nav="home"]');
+    await until(() => evaluate('!!document.querySelector(".dashboard-grid [data-chore]") && !!document.querySelector(".dashboard-grid .routine-period summary")'));
+    const sidebar = () => evaluate('(()=>{const row=document.querySelector(".dashboard-grid [data-chore]").closest(".check-row"),heading=document.querySelector(".dashboard-grid .routine-period summary");return {innerWidth,innerHeight,chorePadding:parseFloat(getComputedStyle(row).paddingTop),choreHeight:row.getBoundingClientRect().height,headingHeight:heading.getBoundingClientRect().height}})()');
     await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
     await until(() => evaluate('innerWidth === 1440 && innerHeight === 1000'));
     const wide = await sidebar();
@@ -705,23 +717,23 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
   });
 
-  await t.test('calendar task rows draw no separator lines and keep the chores page lines', async () => {
+  await t.test('Home task rows draw no separator lines and keep the chores page lines', async () => {
     await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
-    await click('[data-nav="calendar"]');
-    await until(() => evaluate('!!document.querySelector("aside [data-routine]") && !!document.querySelector("aside [data-chore]")'));
-    await evaluate('document.querySelectorAll("aside .routine-period").forEach(group => { group.open = true; })');
-    const calendarLines = await evaluate('[...document.querySelectorAll("aside .check-row")].map(row => getComputedStyle(row).borderBottomWidth)');
+    await click('[data-nav="home"]');
+    await until(() => evaluate('!!document.querySelector(".dashboard-grid [data-routine]") && !!document.querySelector(".dashboard-grid [data-chore]")'));
+    await evaluate('document.querySelectorAll(".dashboard-grid .routine-period").forEach(group => { group.open = true; })');
+    const calendarLines = await evaluate('[...document.querySelectorAll(".dashboard-grid .check-row")].map(row => getComputedStyle(row).borderBottomWidth)');
     assert.ok(calendarLines.length >= 2 && calendarLines.every(width => width === '0px'), `Calendar task rows must not draw separator lines: ${JSON.stringify(calendarLines)}`);
     await click('[data-nav="chores"]');
     await until(() => evaluate('document.body.dataset.view === "chores" && !!document.querySelector("[data-chore]")'));
     assert.equal(await evaluate('getComputedStyle(document.querySelector("[data-chore]").closest(".check-row")).borderBottomWidth'), '1px', 'The chores page keeps its row separators');
   });
 
-  await t.test('calendar task checkboxes save in place without status rows, disabled states, or widget rebuilds', async () => {
+  await t.test('Home task checkboxes save in place without status rows, disabled states, or widget rebuilds', async () => {
     await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
-    await click('[data-nav="calendar"]');
-    await until(() => evaluate('!!document.querySelector("aside [data-routine]") && !!document.querySelector("aside [data-chore]")'));
-    await evaluate('document.querySelectorAll("aside .routine-period").forEach(group => { group.open = true; }); window.__routineBox = document.querySelector("aside [data-routine]"); window.__choreBox = document.querySelector("aside [data-chore]")');
+    await click('[data-nav="home"]');
+    await until(() => evaluate('!!document.querySelector(".dashboard-grid [data-routine]") && !!document.querySelector(".dashboard-grid [data-chore]")'));
+    await evaluate('document.querySelectorAll(".dashboard-grid .routine-period").forEach(group => { group.open = true; }); window.__routineBox = document.querySelector(".dashboard-grid [data-routine]"); window.__choreBox = document.querySelector(".dashboard-grid [data-chore]")');
     const layout = () => evaluate('({routineTop: window.__routineBox.getBoundingClientRect().top, choreTop: window.__choreBox.getBoundingClientRect().top, statusRows: document.querySelectorAll(".view-action-status:not(:empty)").length})');
     const saveInPlace = async (selector, boxName, topKey, requests, expectedChecked) => {
       const before = await layout(), readsBefore = dashboardReads, requestsBefore = requests();
@@ -746,14 +758,14 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     try {
       // A successful save clears any earlier chores error, so the checks below start from a settled state.
       const choreRequests = choreToggles;
-      await click('aside [data-chore]');
+      await click('.dashboard-grid [data-chore]');
       await until(() => choreToggles === choreRequests + 1);
       await until(() => evaluate('!document.querySelector(".view-action-status:not(:empty)")'));
-      await saveInPlace('aside [data-routine]', '__routineBox', 'routineTop', () => routineToggles, true);
-      await saveInPlace('aside [data-routine]', '__routineBox', 'routineTop', () => routineToggles, false);
-      await saveInPlace('aside [data-chore]', '__choreBox', 'choreTop', () => choreToggles, false);
-      await saveInPlace('aside [data-chore]', '__choreBox', 'choreTop', () => choreToggles, true);
-      await saveInPlace('aside [data-chore]', '__choreBox', 'choreTop', () => choreToggles, false);
+      await saveInPlace('.dashboard-grid [data-routine]', '__routineBox', 'routineTop', () => routineToggles, true);
+      await saveInPlace('.dashboard-grid [data-routine]', '__routineBox', 'routineTop', () => routineToggles, false);
+      await saveInPlace('.dashboard-grid [data-chore]', '__choreBox', 'choreTop', () => choreToggles, false);
+      await saveInPlace('.dashboard-grid [data-chore]', '__choreBox', 'choreTop', () => choreToggles, true);
+      await saveInPlace('.dashboard-grid [data-chore]', '__choreBox', 'choreTop', () => choreToggles, false);
     } finally {
       routineDone = false; choreDone = false;
       const reads = dashboardReads;
@@ -841,7 +853,7 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     await click('[data-kiosk-key="Done"]');
   });
 
-  await t.test('paired Lists returns to Calendar after idle time, respects movement, and preserves drafts', async () => {
+  await t.test('paired Lists returns to Home after idle time, respects movement, and preserves drafts', async () => {
     await click('[data-list-tab="groceries"]');
     await fill('[data-list-add="groceries"] [name=name]', 'Keep this draft');
     await evaluate('document.querySelector("[data-list-add=groceries] [name=name]").focus()');
@@ -851,7 +863,7 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     await advanceTime(59000);
     assert.equal(await evaluate('document.body.dataset.view'), 'lists');
     await advanceTime(2000);
-    await until(() => evaluate('document.body.dataset.view === "calendar"'));
+    await until(() => evaluate('document.body.dataset.view === "home"'));
     assert.equal(await evaluate('document.querySelector("#kiosk-keyboard").hidden'), true);
     assert.equal(await evaluate('document.querySelector("[data-list-add=groceries] [name=name]").value'), 'Keep this draft');
     await click('[data-nav="lists"]');
@@ -1010,6 +1022,361 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     assert.equal(await evaluate('getComputedStyle(document.querySelector("#holiday-ornament")).display'), 'none');
     await click('#theme-household-default');
     await click('#appearance-close');
+  });
+  await t.test('Home editing is inline, saves preferences, cancels drafts, and wraps forecasts', async () => {
+    displayMode = false;
+    await send('Emulation.setVirtualTimePolicy', { policy: 'pauseIfNetworkFetchesPending', budget: 60000 });
+    await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/?layout-admin=1` });
+    await until(() => evaluate('document.body?.classList.contains("is-adult") && document.body.dataset.view==="home"')).catch(async error => { throw new Error(`${error.message}: ${exceptions.join('; ')} ${await evaluate('document.body?.innerText.slice(0,250)')}`); });
+    assert.equal(await evaluate('!!document.querySelector("#app>header #home-edit-layout")'), true);
+    assert.equal(await evaluate('document.querySelector("#home-toolbar")'), null);
+    assert.equal(await evaluate('document.querySelectorAll(".widget-settings-toggle").length'), 0);
+    const beforeEdit = await evaluate('(()=>{const box=node=>{const r=node.getBoundingClientRect();return {top:r.top,left:r.left,width:r.width,height:r.height}};return {pageY:scrollY,header:box(document.querySelector("#app>header")),calendar:box(document.querySelector(".dashboard-grid>.calendar")),chores:box(document.querySelector("[data-grid-widget=chores]")),title:box(document.querySelector("#month-title"))}})()');
+    await screenshot('home-view-stable');
+    await click('#home-edit-layout');
+    await until(() => evaluate('!!document.querySelector(".dashboard-grid .widget-settings-toggle")'));
+    const duringEdit = await evaluate('(()=>{const box=node=>{const r=node.getBoundingClientRect();return {top:r.top,left:r.left,width:r.width,height:r.height}};return {pageY:scrollY,header:box(document.querySelector("#app>header")),calendar:box(document.querySelector(".dashboard-grid>.calendar")),chores:box(document.querySelector("[data-grid-widget=chores]")),title:box(document.querySelector("#month-title"))}})()');
+    for (const key of ['header', 'calendar', 'chores', 'title']) for (const axis of ['top', 'left', 'width', 'height']) assert.ok(Math.abs(beforeEdit[key][axis]-duringEdit[key][axis])<=1, `Edit mode moved ${key}.${axis}: ${beforeEdit[key][axis]} → ${duringEdit[key][axis]}`);
+    assert.equal(duringEdit.pageY, beforeEdit.pageY);
+    await screenshot('home-edit-stable');
+    assert.equal(await evaluate('document.querySelectorAll("dialog[open]").length'), 0);
+    assert.equal(await evaluate('document.querySelectorAll("#app .dashboard-grid>.card.visual-grid-tile").length'), 5, 'Edit the actual Home widgets, not a second canvas');
+    await click('[data-widget="calendar"] .widget-settings-toggle');
+    assert.equal(await evaluate('!!document.querySelector("body>.widget-settings-popover:not([hidden]) .widget-settings-fields")'), true);
+    assert.equal(await evaluate('document.querySelector(".calendar .widget-settings-toggle").getAttribute("aria-expanded")'), 'true');
+    assert.equal(await evaluate('(()=>{const panel=document.querySelector(".widget-settings-popover"),rect=panel.getBoundingClientRect();return rect.left>=0&&rect.right<=innerWidth&&rect.top>=0&&rect.bottom<=innerHeight})()'), true);
+    const settingsStart = await evaluate('(()=>{const r=document.querySelector(".widget-settings-heading").getBoundingClientRect();return {x:r.left+40,y:r.top+16,panelX:document.querySelector(".widget-settings-popover").getBoundingClientRect().left}})()');
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: settingsStart.x, y: settingsStart.y, button: 'left', clickCount: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: settingsStart.x - 80, y: settingsStart.y + 30, button: 'left', buttons: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: settingsStart.x - 80, y: settingsStart.y + 30, button: 'left', clickCount: 1 });
+    const settingsMoved = await evaluate('document.querySelector(".widget-settings-popover").getBoundingClientRect().left');
+    assert.ok(settingsMoved < settingsStart.panelX - 40, 'Dragging the heading moves settings away from the widget');
+    await evaluate('document.querySelector(".widget-settings-heading").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true}))');
+    assert.equal(await evaluate('document.querySelector(".widget-settings-popover").getBoundingClientRect().left'), settingsMoved + 10);
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 600, deviceScaleFactor: 1, mobile: false });
+    await until(() => evaluate('(()=>{const p=document.querySelector(".widget-settings-popover").getBoundingClientRect(),nav=document.querySelector("#app>nav").getBoundingClientRect();return p.left>=12&&p.right<=innerWidth-12&&p.top>=12&&p.bottom<=nav.top-12})()'));
+    await evaluate('document.querySelector(".widget-settings-heading").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowLeft",shiftKey:true,bubbles:true}))');
+    assert.ok(await evaluate('document.querySelector(".widget-settings-popover").getBoundingClientRect().left>=12'));
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    await evaluate('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
+    assert.equal(await evaluate('document.activeElement===document.querySelector(".calendar .widget-settings-toggle")'), true);
+    assert.equal(await evaluate('document.querySelector(".widget-settings-popover").hidden'), true);
+    await click('[data-widget="calendar"] .widget-settings-toggle');
+    await evaluate('document.body.click()');
+    assert.equal(await evaluate('document.querySelector(".widget-settings-popover").hidden'), true);
+    assert.equal(await evaluate('(()=>{const cog=document.querySelector(".calendar .widget-settings-toggle"),drag=document.querySelector(".calendar .grid-move-handle");return !!(cog.compareDocumentPosition(drag)&Node.DOCUMENT_POSITION_FOLLOWING)})()'), true);
+    assert.equal(await evaluate('document.querySelectorAll("[data-widget-eye]").length'), 4, 'Calendar cannot be hidden');
+    const localBeforeCancel = await evaluate('localStorage.getItem("family-hub-dashboard-layout")');
+    await click('[data-widget-eye="routines"]');
+    assert.equal(await evaluate('document.querySelector("[data-widget-eye=routines]").getAttribute("aria-checked")'), 'false');
+    assert.notEqual(await evaluate('getComputedStyle(document.querySelector("[data-grid-widget=routines]")).display'), 'none');
+    await click('[data-widget="routines"] .widget-settings-toggle');
+    assert.equal(await evaluate('getComputedStyle(document.querySelector(".widget-settings-popover")).opacity'), '1', 'Hidden widgets must not fade their settings');
+    assert.equal(await evaluate('document.querySelector(".widget-settings-popover [data-widget-visible=routines]").checked'), false);
+    await screenshot('home-hidden-widget-popover');
+    await evaluate('document.querySelector(".grid-move-handle").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true}))');
+    await click('#home-cancel-layout');
+    await until(() => evaluate('!document.querySelector("#remote-dashboard-layout")'));
+    assert.equal(await evaluate('localStorage.getItem("family-hub-dashboard-layout")'), localBeforeCancel);
+    assert.equal(await evaluate('document.querySelectorAll(".widget-settings-toggle").length'), 0);
+    assert.equal(await evaluate('document.querySelectorAll(".widget-settings-popover").length'), 0);
+    await click('#home-edit-layout');
+    await until(() => evaluate('document.querySelector("#home-save-layout").disabled===false'));
+    await click('#home-layout-options-toggle');
+    assert.equal(await evaluate('getComputedStyle(document.querySelector("#home-layout-tools")).position'), 'fixed');
+    await evaluate('document.querySelector(".home-layout-workspace .inline-display-settings").open=true');
+    await evaluate(`(()=>{
+      const panel=document.querySelector('#remote-dashboard-layout');
+      for(const [name,value] of Object.entries({density:'comfortable',text:'extra-large',width:'wide'})){
+        const control=panel.querySelector('[name="'+name+'"]');control.value=value;control.dispatchEvent(new Event('change',{bubbles:true}));
+      }
+    })()`);
+    await click('[data-widget-eye="routines"]');
+    await click('[data-nav="calendar"]');
+    assert.equal(await evaluate('document.body.dataset.view'), 'home', 'Rejecting discard keeps the inline draft on Home');
+    await click('#home-save-layout');
+    await until(() => evaluate('!document.body.hasAttribute("data-home-editing")'));
+    assert.equal(await evaluate('getComputedStyle(document.querySelector(\'[data-grid-widget="routines"]\')).display'), 'none');
+    assert.equal(await evaluate('getComputedStyle(document.documentElement).fontSize'), '20px');
+    assert.equal(await evaluate('JSON.parse(localStorage.getItem("family-hub-dashboard-layout")).cards.routines'), false);
+    assert.equal(await evaluate('document.querySelector("[data-grid-widget=chores]").style.gridRowStart'), '1', 'Hidden and unavailable widgets must not leave empty rows above visible chores');
+    assert.equal(await evaluate('JSON.parse(localStorage.getItem("family-hub-dashboard-layout")).grid.find(item=>item.id==="chores").y'), 6, 'Viewing compaction must not overwrite saved edit positions');
+    await screenshot('home-hidden-widget-compaction');
+    await click('[data-nav="routines"]');
+    assert.notEqual(await evaluate('getComputedStyle(document.querySelector(\'aside [data-view="routines"]\')).display'), 'none');
+    await click('[data-nav="home"]');
+    await send('Emulation.setVirtualTimePolicy', { policy: 'advance' });
+    await evaluate('window.dashboardBeforeReload=true');
+    await send('Page.reload');
+    await until(async () => {
+      try {
+        return await evaluate('!window.dashboardBeforeReload && !!document.querySelector("#appearance-tab-dashboard") && document.querySelector("#app")?.hidden===false && document.body?.dataset.view==="home"');
+      } catch (error) {
+        if (/target navigated|context.*destroyed/i.test(error.message)) return false;
+        throw error;
+      }
+    });
+    assert.equal(await evaluate('document.documentElement.dataset.dashboardText'), 'extra-large');
+    await click('#home-edit-layout');
+    await until(() => evaluate('!!document.querySelector("[data-widget-restore=routines]")'));
+    await click('#home-layout-options-toggle');
+    assert.equal(await evaluate('document.querySelector("[data-widget-restore=routines]").getAttribute("aria-checked")'), 'false');
+    await click('[data-widget-restore="routines"]');
+    await click('#home-save-layout');
+    await until(() => evaluate('!document.body.hasAttribute("data-home-editing")'));
+    assert.notEqual(await evaluate('getComputedStyle(document.querySelector("[data-grid-widget=routines]")).display'), 'none', 'The eye can restore an existing hidden widget');
+    for (const count of [3, 5, 7]) {
+      dashboardWeather = {
+        place: 'Sample city', windUnit: 'mph', show: { current: true, feels: true, precip: true, wind: true, humidity: true },
+        current: { temperature: 70, feelsLike: 69 },
+        days: Array.from({ length: count }, (_, index) => ({ label: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][index], condition: 'clear', high: 72, low: 50, precip: 10, wind: 5, humidity: 60 })),
+      };
+      emitEvent('dashboard');
+      await until(() => evaluate(`document.querySelectorAll(".weather-day").length===${count}`));
+      for (const layout of ['compact', 'expanded']) {
+        await click('#home-edit-layout');
+        await until(() => evaluate('!!document.querySelector("#weather-card .widget-settings-toggle")'));
+        await click('[data-widget="weather"] .widget-settings-toggle');
+        await evaluate(`(()=>{const control=document.querySelector('.widget-settings-popover [name=forecast]');control.value=${JSON.stringify(layout)};control.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+        await click('#home-save-layout');
+        await until(() => evaluate('!document.body.hasAttribute("data-home-editing")'));
+        for (const width of [390, 1024, 1440, 1920]) {
+          await send('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: false });
+          assert.equal(await evaluate('document.documentElement.scrollWidth > innerWidth'), false, `${layout} ${count}-day forecast overflows at ${width}`);
+          assert.equal(await evaluate('(()=>{const card=document.querySelector("#weather-card");return card.scrollWidth>card.clientWidth})()'), false);
+          if (layout === 'expanded' && width >= 1440) {
+            assert.ok(await evaluate('getComputedStyle(document.querySelector("#weather-days")).gridTemplateColumns.split(" ").length >= 2'), 'Expanded desktop forecast uses multiple columns');
+          }
+          await screenshot(`dashboard-${layout}-${count}-${width}`);
+        }
+      }
+    }
+    await click('#home-edit-layout');
+    await until(() => evaluate('!!document.querySelector("#remote-dashboard-layout")'));
+    await evaluate('document.querySelector("#remote-dashboard-layout button").click()');
+    await click('#home-save-layout');
+    await until(() => evaluate('!document.body.hasAttribute("data-home-editing")'));
+    assert.equal(await evaluate('document.documentElement.dataset.dashboardText'), 'standard');
+    assert.equal(await evaluate('document.documentElement.dataset.dashboardHideRoutines'), 'false');
+    await click('#home-edit-layout');
+    await until(() => evaluate('document.querySelector("#home-save-layout").disabled===false'));
+    await evaluate(`(()=>{
+      const original=Storage.prototype.setItem;
+      Storage.prototype.setItem=()=>{throw new Error('Storage blocked')};
+      document.querySelector('#home-save-layout').click();
+      Storage.prototype.setItem=original;
+    })()`);
+    assert.match(await evaluate('document.querySelector("#home-layout-status").textContent'), /could not be saved/);
+    await click('#home-cancel-layout');
+    dashboardWeather = null;
+    emitEvent('dashboard');
+    await until(() => evaluate('document.querySelector("#weather-card").hidden'));
+  });
+  await t.test('Home and full Calendar stay separate, with quiet inline editing in holiday themes', async () => {
+    const geometry = () => evaluate('(()=>{const box=node=>{const r=node.getBoundingClientRect();return [r.left,r.top,r.width,r.height]};return {scroll:[scrollX,scrollY],header:box(document.querySelector("#app>header")),widgets:Object.fromEntries([...document.querySelectorAll(".dashboard-grid>[data-grid-widget]")].filter(node=>node.getBoundingClientRect().height>0).map(node=>[node.dataset.gridWidget,box(node)]))}})()');
+    const assertStable = (before, after, label) => {
+      assert.deepEqual(after.scroll, before.scroll, `${label}: page scroll changed`);
+      assert.deepEqual(Object.keys(after.widgets), Object.keys(before.widgets), `${label}: toggling edit mode revealed or hid widgets`);
+      for (const key of Object.keys(before.widgets)) before.widgets[key].forEach((value,index)=>assert.ok(Math.abs(value-after.widgets[key][index])<=1, `${label}: ${key} moved or resized`));
+      before.header.forEach((value,index)=>assert.ok(Math.abs(value-after.header[index])<=1, `${label}: header moved or resized`));
+    };
+    await click('#home-edit-layout');
+    await until(() => evaluate('document.querySelector("#home-save-layout")?.disabled===false'));
+    await evaluate('document.querySelector(".visual-grid-tile[data-widget=calendar] .grid-resize-bottom-right").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true}))');
+    await click('#home-save-layout');
+    await until(() => evaluate('!document.body.hasAttribute("data-home-editing")'));
+    assert.equal(await evaluate('JSON.parse(localStorage.getItem("family-hub-dashboard-layout")).grid.length'), 5);
+    assert.equal(await evaluate('document.querySelectorAll("#app .dashboard-grid>[data-grid-widget]").length'), 5);
+    await click('[data-nav="calendar"]');
+    await until(() => evaluate('!document.documentElement.hasAttribute("data-dashboard-grid")'));
+    assert.equal(await evaluate('!!document.querySelector(".layout>.calendar #month-grid")'), true);
+    assert.equal(await evaluate('getComputedStyle(document.querySelector(".layout>aside")).display'), 'none');
+    assert.equal(await evaluate('getComputedStyle(document.querySelector(".home-layout-actions")).display'), 'none');
+    await click('[data-nav="routines"]');
+    await until(() => evaluate('!document.documentElement.hasAttribute("data-dashboard-grid")'));
+    assert.equal(await evaluate('!!document.querySelector("aside [data-view=routines] #routine-form")'), true);
+    await click('[data-nav="home"]');
+    await until(() => evaluate('document.documentElement.hasAttribute("data-dashboard-grid")'));
+    for (const theme of ['christmas', 'christmas-photo', 'halloween', 'valentine', 'thanksgiving']) {
+      await click('#appearance-menu-button');
+      await click('#appearance-tab-holidays');
+      await click(`[data-device-theme="${theme}"]`);
+      await click('#appearance-close');
+      for (const width of [390, 1440]) {
+        await send('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: false });
+        await evaluate('scrollTo(0,0)');
+        const before = await geometry();
+        await click('#home-edit-layout');
+        await until(() => evaluate('!!document.querySelector(".dashboard-grid .widget-settings-toggle")'));
+        assertStable(before, await geometry(), `${theme} ${width}px enter`);
+        assert.equal(await evaluate('[...document.querySelectorAll(".dashboard-grid>.visual-grid-tile")].some(node=>getComputedStyle(node).overflowY==="auto"||getComputedStyle(node).overflowY==="scroll")'), false, 'Editing must not add widget scrollbars');
+        await evaluate('document.querySelector("[data-widget=calendar] .widget-settings-toggle").scrollIntoView({block:"center"})');
+        if (await evaluate('document.querySelector("[data-widget=calendar] .widget-settings-toggle").getAttribute("aria-expanded")!=="true"')) await click('[data-widget="calendar"] .widget-settings-toggle');
+        assert.equal(await evaluate('document.documentElement.scrollWidth > innerWidth'), false);
+        assert.equal(await evaluate('(()=>{const rect=document.querySelector(".widget-settings-popover").getBoundingClientRect();return rect.left>=0&&rect.right<=innerWidth&&rect.top>=0&&rect.bottom<=innerHeight})()'), true);
+        assert.equal(await evaluate('(()=>{const a=document.querySelector("[data-widget=calendar] .widget-settings-toggle").getBoundingClientRect(),p=document.querySelector(".widget-settings-popover").getBoundingClientRect(),bottom=innerHeight-(innerWidth<=760?document.querySelector("#app>nav").getBoundingClientRect().height:0)-12;return bottom-a.bottom>=a.top-12?p.top>=a.bottom:p.bottom<=a.top})()'), true, 'Settings choose the side with more viewport space');
+        assert.equal(await evaluate('document.querySelectorAll("dialog[open]").length'), 0);
+        const quiet = await evaluate('(()=>{const button=document.querySelector(".dashboard-grid .widget-settings-toggle"),style=getComputedStyle(button),icon=button.querySelector("svg").getBoundingClientRect();return {background:style.backgroundColor,border:style.borderTopWidth,icon:icon.width}})()');
+        assert.equal(quiet.background, 'rgba(0, 0, 0, 0)');
+        assert.equal(quiet.border, '0px');
+        assert.ok(quiet.icon <= 20);
+        assert.equal(await evaluate('(()=>{const card=document.querySelector(".dashboard-grid>.calendar").getBoundingClientRect(),bar=document.querySelector(".dashboard-grid>.calendar .widget-edit-toolbar").getBoundingClientRect();return bar.top-card.top<=6&&card.right-bar.right<=28})()'), true, 'Widget tools stay in the upper-right corner');
+        const modeControl = await evaluate('(()=>{const style=getComputedStyle(document.querySelector("#theme-toggle"));return {border:style.borderTopWidth,radius:style.borderRadius}})()');
+        assert.deepEqual(modeControl, { border: '0px', radius: '0px' });
+        if (width === 1440) {
+          assert.equal(await evaluate('(()=>{const grid=document.querySelector("#month-grid"),height=parseFloat(getComputedStyle(grid).gridTemplateRows.split(" ")[0]);return [...grid.children].some(day=>day.getBoundingClientRect().height>height+1)})()'), false, 'Calendar day cells must not overlap adjacent rows after resizing');
+        }
+        assert.equal(await evaluate('(()=>{const buttons=[...document.querySelectorAll(".dashboard-grid>.calendar .widget-edit-toolbar button")].map(node=>node.getBoundingClientRect());return buttons[0].right>buttons[1].left})()'), false);
+        assert.equal(await evaluate('(()=>{const save=document.querySelector("#home-save-layout").getBoundingClientRect(),cancel=document.querySelector("#home-cancel-layout").getBoundingClientRect();return save.right>cancel.left&&save.left<cancel.right&&save.bottom>cancel.top&&save.top<cancel.bottom})()'), false);
+        await screenshot(`inline-home-${theme}-${width}`);
+        if (theme === 'christmas' && width === 390) {
+          const beforeOptions = await geometry();
+          await click('#home-layout-options-toggle');
+          assertStable(beforeOptions, await geometry(), 'Opening layout options');
+          await evaluate('document.querySelector(".home-layout-workspace .inline-display-settings").open=true');
+          assert.equal(await evaluate('document.documentElement.scrollWidth > innerWidth'), false);
+          await screenshot('inline-home-display-settings-390');
+          await evaluate('document.querySelector(".home-layout-workspace .inline-display-settings").open=false');
+          await click('#home-layout-options-close');
+        }
+        const beforeCancel = await geometry();
+        await click('#home-cancel-layout');
+        await until(() => evaluate('!document.body.hasAttribute("data-home-editing")'));
+        assertStable(beforeCancel, await geometry(), `${theme} ${width}px cancel`);
+      }
+    }
+    await click('#appearance-menu-button');
+    await click('#theme-household-default');
+    await click('#appearance-close');
+  });
+  await t.test('adults edit remote layouts without changing their browser and displays cannot edit', async () => {
+    screens = [{ id: 3, device_name: 'Sample wall', viewport_width: 1280, viewport_height: 720, pixel_ratio: 1 }];
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    await click('#menu-button');
+    await until(() => evaluate('!!document.querySelector("#settings-tab-screens")'));
+    await tab('screens');
+    await until(() => evaluate('!!document.querySelector("[data-edit-screen-layout]")'));
+    await click('[data-edit-screen-layout]');
+    await until(() => evaluate('document.querySelector("#remote-dashboard-layout select")?.disabled===false'));
+    assert.equal(await evaluate('document.querySelectorAll("dialog[open]").length'), 0);
+    assert.equal(await evaluate('!!document.querySelector("#settings-panel-screens .screen-card .screen-layout-workspace")'), true);
+    assert.equal(await evaluate('document.querySelector(".visual-grid-stage").style.width'), '1280px');
+    const beforeDrag = await evaluate('document.querySelector(".visual-grid-tile[data-widget=weather]").dataset.position');
+    const calendarPosition = await evaluate('document.querySelector(".visual-grid-tile[data-widget=calendar]").dataset.position');
+    const drag = await evaluate(`(()=>{
+      const handle=document.querySelector('.visual-grid-tile[data-widget=weather] .grid-move-handle');
+      handle.scrollIntoView({block:'center'});const rect=handle.getBoundingClientRect();
+      return {x:rect.x+rect.width/2,y:rect.y+rect.height/2,step:6*72*document.querySelector('.visual-grid-stage').getBoundingClientRect().width/1280};
+    })()`);
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: drag.x, y: drag.y, button: 'left', clickCount: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: drag.x, y: drag.y + drag.step, button: 'left', buttons: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: drag.x, y: drag.y + drag.step, button: 'left', clickCount: 1 });
+    assert.notEqual(await evaluate('document.querySelector(".visual-grid-tile[data-widget=weather]").dataset.position'), beforeDrag);
+    const widgetOrder = () => evaluate('[...document.querySelectorAll(".visual-grid-tile")].filter(node=>node.dataset.widget!=="calendar").sort((a,b)=>parseInt(a.style.gridRow)-parseInt(b.style.gridRow)).map(node=>node.dataset.widget)');
+    assert.deepEqual(await widgetOrder(), ['routines', 'chores', 'weather', 'tokens']);
+    assert.equal(await evaluate('document.querySelector(".visual-grid-tile[data-widget=routines]").style.gridRowStart'), '1');
+    assert.equal(await evaluate('document.querySelector(".visual-grid-tile[data-widget=calendar]").dataset.position'), calendarPosition);
+    for (const [key, order] of [
+      ['ArrowUp', ['routines', 'weather', 'chores', 'tokens']],
+      ['ArrowDown', ['routines', 'chores', 'weather', 'tokens']],
+    ]) {
+      await evaluate(`document.querySelector('.visual-grid-tile[data-widget=weather] .grid-move-handle').dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(key)},bubbles:true}))`);
+      assert.deepEqual(await widgetOrder(), order);
+    }
+    const beforeResize = await evaluate('document.querySelector(".visual-grid-tile[data-widget=weather]").dataset.position');
+    await evaluate(`(()=>{
+      const handle=document.querySelector('.visual-grid-tile[data-widget=weather] .grid-resize-bottom-right');
+      handle.focus();handle.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
+    })()`);
+    assert.notEqual(await evaluate('document.querySelector(".visual-grid-tile[data-widget=weather]").dataset.position'), beforeResize);
+    await evaluate(`new Promise(resolve=>{
+      document.querySelector('.visual-grid-tile[data-widget=weather] .grid-resize-bottom-right').scrollIntoView({block:'center',behavior:'instant'});
+      requestAnimationFrame(()=>requestAnimationFrame(resolve));
+    })`);
+    const resize = await evaluate(`(()=>{
+      const handle=document.querySelector('.visual-grid-tile[data-widget=weather] .grid-resize-bottom-right');
+      const rect=handle.getBoundingClientRect();
+      if(!handle.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)))throw new Error('Resize handle is covered');
+      return {x:rect.x+rect.width/2,y:rect.y+rect.height/2,step:72*document.querySelector('.visual-grid-stage').getBoundingClientRect().width/1280};
+    })()`);
+    const beforeCornerDrag = await evaluate('document.querySelector(".visual-grid-tile[data-widget=weather]").dataset.position');
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: resize.x, y: resize.y, button: 'left', clickCount: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: resize.x, y: resize.y - resize.step, button: 'left', buttons: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: resize.x, y: resize.y - resize.step, button: 'left', clickCount: 1 });
+    assert.notEqual(await evaluate('document.querySelector(".visual-grid-tile[data-widget=weather]").dataset.position'), beforeCornerDrag);
+    await evaluate(`(()=>{
+      const panel=document.querySelector('#remote-dashboard-layout'),text=panel.querySelector('[name=text]');
+      text.value='large';text.dispatchEvent(new Event('change',{bubbles:true}));
+    })()`);
+    await click('.screen-layout-workspace [data-widget-eye="chores"]');
+    failLayoutSave = true;
+    await click('[data-remote-layout-save]');
+    await until(() => evaluate('document.querySelector(".screen-layout-workspace>[role=status]").textContent.includes("failed")'));
+    assert.equal(await evaluate('document.querySelector("#remote-dashboard-layout [name=text]").value'), 'large');
+    await tab('display');
+    assert.equal(await evaluate('document.querySelector(".settings-grid").dataset.settingsTab'), 'screens', 'Rejecting discard keeps the selected screen draft');
+    for (const width of [390, 1440]) {
+      await send('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: false });
+      assert.equal(await evaluate('document.documentElement.scrollWidth > innerWidth'), false);
+      if (width === 390) {
+        await evaluate('document.querySelector(".screen-layout-workspace .inline-display-settings").open=true');
+        assert.equal(await evaluate('document.documentElement.scrollWidth > innerWidth'), false);
+        await evaluate('(()=>{const zoom=document.querySelector("[aria-label=\'Preview zoom\']");zoom.value="actual";zoom.dispatchEvent(new Event("change"))})()');
+        assert.equal(await evaluate('document.querySelector(".visual-grid-scroll").scrollWidth > document.querySelector(".visual-grid-scroll").clientWidth'), true);
+        assert.equal(await evaluate('document.documentElement.scrollWidth > innerWidth'), false);
+        await evaluate('(()=>{const zoom=document.querySelector("[aria-label=\'Preview zoom\']");zoom.value="fit";zoom.dispatchEvent(new Event("change"))})()');
+      }
+      await evaluate('document.querySelector(".screen-layout-workspace [data-widget=chores] .widget-settings-toggle").scrollIntoView({block:"center"})');
+      if (await evaluate('document.querySelector(".screen-layout-workspace [data-widget=chores] .widget-settings-toggle").getAttribute("aria-expanded")!=="true"')) await click('.screen-layout-workspace [data-widget="chores"] .widget-settings-toggle');
+      assert.equal(await evaluate('(()=>{const rect=document.querySelector(".widget-settings-popover").getBoundingClientRect();return rect.left>=0&&rect.right<=innerWidth&&rect.top>=0&&rect.bottom<=innerHeight})()'), true);
+      await screenshot(`inline-remote-screen-${width}`);
+    }
+    failLayoutSave = false;
+    await click('[data-remote-layout-save]');
+    await until(() => evaluate('!document.querySelector(".screen-layout-workspace")'));
+    assert.equal(savedScreenLayout.text, 'large');
+    assert.equal(savedScreenLayout.cards.chores, false);
+    assert.equal(savedScreenLayout.grid.length, 5);
+    const savedGrid = structuredClone(savedScreenLayout.grid);
+    await click('[data-edit-screen-layout]');
+    await until(() => evaluate('document.querySelector("#remote-dashboard-layout select")?.disabled===false'));
+    assert.deepEqual(await widgetOrder(), ['routines', 'chores', 'weather', 'tokens']);
+    await evaluate("document.querySelector('.visual-grid-tile[data-widget=weather] .grid-move-handle').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true}))");
+    await click('.screen-layout-workspace [aria-label="Cancel layout changes"]');
+    await until(() => evaluate('!document.querySelector(".screen-layout-workspace")'));
+    assert.deepEqual(savedScreenLayout.grid, savedGrid);
+    assert.equal(await evaluate('document.documentElement.dataset.dashboardText'), 'standard');
+    await until(() => evaluate('document.querySelector("iframe[data-preview-screen=\'3\']")?.contentDocument?.documentElement.dataset.dashboardText==="large" && !!document.querySelector("iframe[data-preview-screen=\'3\']").contentDocument.querySelector(".dashboard-grid")'));
+    assert.equal(await evaluate('!!document.querySelector("iframe[data-preview-screen=\'3\']").contentDocument.querySelector(".dashboard-grid")'), true);
+    assert.equal(await evaluate('document.documentElement.hasAttribute("data-dashboard-grid")'), false, 'Remote editing leaves the adult browser dashboard unchanged');
+    pairedScreenId = 3;
+    await send('Emulation.setVirtualTimePolicy', { policy: 'pauseIfNetworkFetchesPending', budget: 60000 });
+    await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/?layout-admin-on-display=1#home` });
+    await until(() => evaluate('document.querySelector("#home-edit-layout")?.hidden===false && document.body?.dataset.view==="home"'));
+    await click('#home-edit-layout');
+    await until(() => evaluate('document.querySelector("#remote-dashboard-layout select")?.disabled===false'));
+    await evaluate(`(()=>{
+      const control=document.querySelector('#remote-dashboard-layout [name=density]');
+      control.value='comfortable';control.dispatchEvent(new Event('change',{bubbles:true}));
+      document.querySelector('#home-save-layout').click();
+    })()`);
+    await until(() => evaluate('!document.body.hasAttribute("data-home-editing")'));
+    assert.equal(savedScreenLayout.density, 'comfortable');
+    assert.equal(await evaluate('document.documentElement.dataset.dashboardDensity'), 'comfortable');
+    displayMode = true;
+    await send('Emulation.setVirtualTimePolicy', { policy: 'pauseIfNetworkFetchesPending', budget: 60000 });
+    await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/?layout-display=1#home` });
+    await until(() => evaluate('document.body?.dataset.view==="home" && !document.body.classList.contains("is-adult") && document.documentElement.dataset.dashboardText==="large"'));
+    assert.equal(await evaluate('document.querySelector("#appearance-tab-dashboard").hidden'), true);
+    assert.equal(await evaluate('document.querySelector("#home-edit-layout").hidden'), true);
+    assert.equal(await evaluate('document.querySelectorAll(".widget-settings-toggle").length'), 0);
+    assert.equal(await evaluate('document.documentElement.dataset.dashboardHideChores'), 'true');
+    await until(() => layoutDisplayConnected);
+    assert.deepEqual(await evaluate('[...document.querySelectorAll("#app .dashboard-grid>[data-grid-widget]")].map(node=>node.dataset.gridWidget)'), [...savedScreenLayout.grid].sort((a,b)=>a.y-b.y||a.x-b.x).map(item=>item.id));
+    savedScreenLayout = { ...savedScreenLayout, text: 'extra-large' };
+    emitEvent('layout');
+    await until(() => evaluate('document.documentElement.dataset.dashboardText==="extra-large"'));
+    assert.deepEqual(exceptions, []);
   });
   assert.deepEqual(exceptions, []);
 });

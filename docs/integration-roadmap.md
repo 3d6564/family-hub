@@ -5,7 +5,25 @@
 Keep one settings tab for each independently configured household concern:
 
 - **Display**: header title, color palette, token-balance visibility, and scheduled dark mode.
-- **Screens**: screen pairing, reconnect approval, access revocation, paired display resolutions, last-seen status, and calendar previews.
+- **Screens**: screen pairing, reconnect approval, access revocation, paired display resolutions, last-seen status, and dashboard previews.
+  Adults can also save a dashboard layout for each paired display. Saved layouts
+  override device-local preferences, remain attached to the screen on reconnect,
+  and are delivered through the screen's authenticated connection. Displays can
+  read only their own layout and cannot change saved layouts.
+  Visual editing saves bounded grid positions and sizes with the layout; it
+  requires no additional migration. The selected screen's reported viewport
+  sets the editor width. Admin previews load the selected screen's saved layout,
+  not the admin browser's local preferences, and reload after a save.
+  Home is the landing dashboard; Calendar is a separate full-calendar page.
+  Home editing uses the live widgets and Save/Cancel in the existing top header.
+  Remote editing expands an inline workspace inside Screens. Cogs open anchored,
+  non-modal settings popovers; eye switches toggle draft visibility. Normal
+  viewing packs visible widgets upward without changing saved editing positions.
+  Neither editor opens a modal or a new browser window.
+  Layout options use an anchored popup, not an extra header row. Home editing
+  starts at the current viewing positions; saved grid coordinates change only
+  after a move, resize, or reset. Widgets already hidden or unavailable stay off
+  the canvas and can be managed from Layout options without shifting visible widgets.
 - **Calendars**: saved private or public iCal feeds, Google calendars, account connections, and the week-start preference.
 - **Routines**: household start times for Morning, Afternoon, and Bedtime.
 - **Weather**: forecast visibility, location, units, day count, refresh interval, display choices, and one saved key per provider.

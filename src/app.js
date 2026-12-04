@@ -14,6 +14,7 @@ import { createUpdateChecker } from './updates.js';
 import { currentForecast, fetchWeather, weatherProviderIds, weatherRefreshMinutes } from './weather.js';
 import { mountAnyList } from './anylist.js';
 import { createGoogleCalendarConnector, mountGoogleCalendar, mountGoogleCalendarCallback } from './google-calendar.js';
+import { normalizeDashboardLayout } from '../public/dashboard-layout.js';
 
 const publicDir = path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))), 'public');
 const clients = new Map();
@@ -162,7 +163,9 @@ export function createApp(db, dependencies = {}) {
   app.get('/api/me', (req, res) => {
     const household = db.prepare('SELECT id,name,display_title displayTitle,timezone,week_starts_on weekStartsOn,dim_enabled dimEnabled,dim_start dimStart,dim_end dimEnd,theme,token_board_enabled tokenBoardEnabled,routine_morning_start routineMorningStart,routine_afternoon_start routineAfternoonStart,routine_bedtime_start routineBedtimeStart FROM households WHERE id=?').get(req.auth.household_id);
     household.tokenBoardEnabled = !!household.tokenBoardEnabled;
-    res.json({ household, user: req.auth.user_id ? { id: req.auth.user_id, name: req.auth.name, email: req.auth.email, role: req.auth.role } : null, device: req.auth.kind === 'device' ? req.auth.device_name : null });
+    const deviceToken = parseCookies(req.headers.cookie)[DEVICE_COOKIE];
+    const screen = deviceToken && db.prepare("SELECT id FROM sessions WHERE token_hash=? AND household_id=? AND kind='device' AND expires_at>?").get(digest(deviceToken), req.auth.household_id, new Date().toISOString());
+    res.json({ household, user: req.auth.user_id ? { id: req.auth.user_id, name: req.auth.name, email: req.auth.email, role: req.auth.role } : null, device: req.auth.kind === 'device' ? req.auth.device_name : null, screenId: screen?.id || null });
   });
   app.get('/api/version', (req, res) => res.json({ version: deploymentVersion }));
   app.get('/api/release', requireAdult, (req, res) => res.json(releaseInfo()));
@@ -412,6 +415,32 @@ export function createApp(db, dependencies = {}) {
     res.json({ ok: true });
   });
   app.get('/api/devices', requireAdult, (req, res) => res.json(db.prepare("SELECT id,device_name,screen_width,screen_height,viewport_width,viewport_height,pixel_ratio,last_seen_at,created_at,expires_at FROM sessions WHERE household_id=? AND kind='device' ORDER BY created_at DESC").all(req.auth.household_id)));
+  app.get('/api/device/layout', (req, res) => {
+    if (req.auth.kind !== 'device') return res.status(403).json({ error: 'A paired display is required.' });
+    const row = db.prepare("SELECT dashboard_layout FROM sessions WHERE id=? AND household_id=? AND kind='device'").get(req.auth.id, req.auth.household_id);
+    res.json({ layout: row?.dashboard_layout ? normalizeDashboardLayout(JSON.parse(row.dashboard_layout)) : null });
+  });
+  app.get('/api/devices/:id/layout', requireAdult, (req, res) => {
+    const row = db.prepare("SELECT dashboard_layout,viewport_width,viewport_height,screen_width,screen_height FROM sessions WHERE id=? AND household_id=? AND kind='device'").get(req.params.id, req.auth.household_id);
+    if (!row) return res.status(404).json({ error: 'Screen not found. Refresh Screens and try again.' });
+    res.json({ layout: row.dashboard_layout ? normalizeDashboardLayout(JSON.parse(row.dashboard_layout)) : null, viewport: { width: row.viewport_width || row.screen_width || 1280, height: row.viewport_height || row.screen_height || 720 } });
+  });
+  app.put('/api/devices/:id/layout', requireAdult, (req, res) => {
+    const value = req.body;
+    const keys = ['density', 'text', 'width', 'forecast', 'cards', 'grid'];
+    const normalized = normalizeDashboardLayout(value);
+    if (!value || Array.isArray(value) || Object.keys(value).some(key => !keys.includes(key)) ||
+      keys.slice(0, 4).some(key => value[key] !== normalized[key]) || (value.grid != null && !normalized.grid) ||
+      !value.cards || Array.isArray(value.cards) ||
+      Object.keys(value.cards).some(key => !Object.hasOwn(normalized.cards, key)) ||
+      Object.keys(normalized.cards).some(key => typeof value.cards[key] !== 'boolean')) {
+      return res.status(400).json({ error: 'Choose valid dashboard layout settings and try again.' });
+    }
+    const result = db.prepare("UPDATE sessions SET dashboard_layout=? WHERE id=? AND household_id=? AND kind='device'").run(JSON.stringify(normalized), req.params.id, req.auth.household_id);
+    if (!result.changes) return res.status(404).json({ error: 'Screen not found. Refresh Screens and try again.' });
+    emit(req.auth.household_id, 'layout');
+    res.json({ layout: normalized });
+  });
   function closeScreenStreams(householdId, sessionId) {
     for (const response of clients.get(householdId) || []) if (response.locals.sessionId === sessionId) response.end();
   }

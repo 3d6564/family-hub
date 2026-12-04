@@ -57,14 +57,14 @@ html[data-holiday]:not(.display-dim),body[data-theme="christmas"]:not(.display-d
 
 /* A dedicated frame band keeps artwork out of calendar events and controls. */
 .holiday-frame{display:none;position:absolute;inset:0;pointer-events:none;overflow:hidden;border-radius:inherit;z-index:0}
-html[data-holiday] body[data-view="calendar"] .calendar{position:relative;border:1px solid color-mix(in srgb,var(--palette-accent) 38%,var(--paper));box-shadow:0 4px 24px #152b1d0c}
-html[data-holiday] body[data-view="calendar"] .holiday-frame:not([hidden]){display:block}
+html[data-holiday] body:is([data-view="home"],[data-view="calendar"]) .calendar{position:relative;border:1px solid color-mix(in srgb,var(--palette-accent) 38%,var(--paper));box-shadow:0 4px 24px #152b1d0c}
+html[data-holiday] body:is([data-view="home"],[data-view="calendar"]) .holiday-frame:not([hidden]){display:block}
 .holiday-frame-top{position:absolute;top:0;left:0;right:0;height:72px;background-image:var(--holiday-art);background-repeat:repeat-x;background-position:center top;background-size:340px 72px}
 .holiday-frame-bottom{position:absolute;bottom:0;left:0;right:0;height:5px;background:repeating-linear-gradient(135deg,var(--holiday-trim) 0 8px,transparent 8px 16px)}
 html[data-holiday="christmas"] .holiday-frame-bottom{background:repeating-linear-gradient(135deg,#9a3544 0 8px,#fff1d3 8px 16px,#2e6948 16px 24px,#fff1d3 24px 32px)}
-html[data-holiday] body[data-view="calendar"] .calendar>.section-head{position:relative;margin-top:62px}
-html[data-holiday] body[data-view="calendar"] .calendar>.desktop-calendar,
-html[data-holiday] body[data-view="calendar"] .calendar>.month-agenda{position:relative;z-index:1}
+html[data-holiday] body:is([data-view="home"],[data-view="calendar"]) .calendar>.section-head{position:relative;margin-top:62px}
+html[data-holiday] body:is([data-view="home"],[data-view="calendar"]) .calendar>.desktop-calendar,
+html[data-holiday] body:is([data-view="home"],[data-view="calendar"]) .calendar>.month-agenda{position:relative;z-index:1}
 html[data-holiday] body:not([data-view="settings"]) #app>header{background:var(--holiday-header);color:#fff7e5;border-bottom:2px solid var(--holiday-trim)}
 html[data-holiday] body:not([data-view="settings"]) #app>header time,
 html[data-holiday] body:not([data-view="settings"]) #app>header .header-actions button{color:#fff7e5}
@@ -74,7 +74,7 @@ html[data-holiday="valentine"]{--holiday-header:#702e48;--holiday-trim:#dea2b4}
 html[data-holiday="thanksgiving"]{--holiday-header:#62432c;--holiday-trim:#cda15c}
 @media(max-width:760px){
   .holiday-frame-top{height:58px;background-size:280px 60px}
-  html[data-holiday] body[data-view="calendar"] .calendar>.section-head{margin-top:50px}
+  html[data-holiday] body:is([data-view="home"],[data-view="calendar"]) .calendar>.section-head{margin-top:50px}
   #holiday-theme-options{gap:8px}
 }
 @media(prefers-reduced-motion:reduce){.appearance-palettes .appearance-choice{transition:none}}
@@ -140,7 +140,7 @@ html[data-holiday] body:not([data-view="settings"]) #app>header{
   background-size:192px 192px;
 }
 html[data-holiday] body:not([data-view="settings"]) .month-actions button{
-  background:var(--control);border-color:var(--line);border-radius:5px;
+  background:transparent;border:0;border-radius:4px;box-shadow:none;
 }
 html[data-holiday] body:not([data-view="settings"]) .day.today{
   background:var(--holiday-panel-soft);

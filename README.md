@@ -97,9 +97,68 @@ items and check or uncheck them. Only adults can connect AnyList or delete
 completed items. Main navigation is on the left on wide screens and at the
 bottom on phones.
 
+## Home and layout editing
+
+**Home** is the landing dashboard, with calendar, weather, routines, chores,
+and token widgets. **Calendar** is a separate full-calendar page showing the
+same events. Signed-in adults select **Edit layout** in the existing top header to
+change the widgets directly on Home.
+Drag the move handles, resize from corners, or use arrow keys on a handle.
+Dragging inserts a widget before or after its drop target and closes its old
+slot. Other columns stay in place. Up and down arrow keys reorder neighboring
+widgets; resizing instead pushes overlapping widgets down.
+Each cog opens an anchored settings popover for size and weather presentation.
+The six-dot drag handle is to its right. The eye beside the cog toggles widget
+visibility in the draft; Calendar stays visible. Widgets hidden before editing
+stay off the canvas, so entering edit mode does not move the visible widgets.
+Restore them from **Layout options > Widgets**. Widgets hidden during the
+current edit remain marked **Hidden** until Save. Popovers close on Escape or an
+outside click and do not open a new window.
+Widget settings open above or below the cog on the side with more visible
+space. Drag the settings heading to move the popup out of the way, or focus
+the heading and use arrow keys (Shift moves farther). It stays within the
+visible screen; reopening it places it beside the cog again.
+The sliders button in the header opens **Layout options**, including display
+settings, widget visibility, and move/size controls. These options float over
+the page only when requested; they do not add a heading or consume canvas space.
+**Save** and **Cancel** stay in the existing top header; there is no separate Home bar.
+Nothing is saved until Save is selected. Cancel restores the previous layout.
+Editing controls overlay the upper-right widget corners and do not add widget
+scrollbars or change content height. Normal viewing keeps content scrolling.
+Hidden routines and chores remain available through navigation. Outside edit
+mode, visible widgets move up to fill vertical gaps left by hidden or unavailable
+widgets. This does not change their saved editing positions or widths.
+Weather and token balances still require their household settings to be enabled.
+Forecast days wrap to fit the card, including five-day forecasts. The selected
+provider and household day count still determine how many days are available;
+the layout does not create missing forecast days.
+To edit a paired display remotely, open **Settings > Screens > Edit layout** for
+that display. An inline workspace expands inside Screens, not in a modal or
+new window. Only adults can edit layouts.
+Displays receive their own saved layout when connected and after reconnecting.
+An adult signed in on a paired display edits that display's saved layout through
+Home Edit layout mode, rather than an unrelated browser-local override.
+Unscaled move and size controls are also available for touch screens.
+Widgets snap to a twelve-column grid; intersecting widgets move down without
+overlapping. Very small sizes and layouts beyond 96 rows are not accepted.
+Choose **Save layout** to apply the draft, or **Cancel** to discard it.
+Saving a remote layout also reloads that screen's admin preview immediately,
+including when the actual display is offline. The admin's own dashboard does
+not change. Phones stack widgets in saved top-to-bottom, left-to-right order.
+Small widgets scroll their contents. Existing saved positions and preferences
+are retained on Home. Widget placement never changes the full Calendar page.
+Use **100% preview** to inspect a large screen's widgets without shrinking their
+text. The editor content canvas is limited to 3840 × 2160; the saved grid still
+scales to larger displays.
+Existing local preferences remain in use until an adult saves a display layout;
+the saved layout then takes priority. Reconnecting an existing screen keeps its
+saved layout. Removing the screen also removes its saved layout.
+
+## Appearance
+
 Open **Appearance** from the main navigation. **Colors** contains the 16 plain
 palettes. **Holiday themes** contains Christmas, Halloween, Valentine’s Day,
-and Thanksgiving treatments.
+and Thanksgiving treatments. **Dashboard** links to Home editing.
 You can also select **Use household default**. The choice is saved in that browser.
 Light/dark mode and any scheduled dark mode remain separate. The household
 default remains one of Green, Slate, Blue, or Warm.
@@ -109,6 +168,9 @@ available all year. Each adds a matching ornament, an illustrated calendar frame
 and a coordinated header: Christmas garlands and warm lights, Halloween pumpkins
 and webs, Valentine hearts and ribbons, or Thanksgiving leaves and harvest details.
 Decorations are static and stay outside event text and task controls.
+Holiday decoration stays in backgrounds and framing. Buttons and editing
+controls remain plain, with matching colors. Calendar decoration and content
+keep their positions when edit mode starts.
 Each holiday also has a repeating wallpaper, solid cream or blush panels, and
 matching borders. Dark mode keeps the holiday pattern with darker panels.
 The **Colors** palettes and the quiet Settings layout are unchanged.
