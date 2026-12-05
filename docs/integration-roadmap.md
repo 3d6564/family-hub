@@ -19,7 +19,9 @@ Keep one settings tab for each independently configured household concern:
   Remote editing expands an inline workspace inside Screens. Cogs open anchored,
   non-modal settings popovers; eye switches toggle draft visibility. Normal
   viewing packs visible widgets upward without changing saved editing positions.
-  Neither editor opens a modal or a new browser window.
+  Neither editor opens a modal or a new browser window. Home rows fill the
+  reported viewport height below the header, with a 48 px minimum row height;
+  saved grid rows and columns do not change with the screen size.
   Layout options use an anchored popup, not an extra header row. Home editing
   starts at the current viewing positions; saved grid coordinates change only
   after a move, resize, or reset. Widgets already hidden or unavailable stay off

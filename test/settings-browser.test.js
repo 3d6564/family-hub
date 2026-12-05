@@ -217,7 +217,8 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     const frame=document.querySelector('.dashboard-editor-frame'),node=frame.contentDocument.querySelector(${JSON.stringify(selector)});
     node.scrollIntoView({block:'center'});
     const rect=node.getBoundingClientRect(),outer=frame.getBoundingClientRect(),scale=outer.width/frame.offsetWidth;
-    return {x:outer.left+(rect.left+rect.width/2)*scale,y:outer.top+(rect.top+rect.height/2)*scale,step:72*scale};
+    const pitch=parseFloat(frame.contentDocument.querySelector('.dashboard-grid').style.getPropertyValue('--dashboard-row-height'))||64;
+    return {x:outer.left+(rect.left+rect.width/2)*scale,y:outer.top+(rect.top+rect.height/2)*scale,step:(pitch+8)*scale};
   })()`);
   const advanceTime = async budget => {
     const expired = new Promise(resolve => { virtualBudgetDone = resolve; });
@@ -758,6 +759,101 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
   });
 
+  // Reload Home so the in-memory layout from earlier subtests cannot leak into the default checks.
+  const reloadHome = async () => {
+    await evaluate('localStorage.removeItem("family-hub-dashboard-layout")');
+    await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
+    await until(() => evaluate('document.body.dataset.view === "home" && !!document.querySelector(".dashboard-grid [data-grid-widget=weather]")'));
+  };
+  const sampleForecast = { place: 'Sample city', show: {}, days: Array.from({ length: 5 }, (_, index) => ({ label: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'][index], condition: 'clear', high: 72, low: 50 })) };
+  await t.test('Home rows fill the viewport height and weather keeps its forecast inside its card', async () => {
+    dashboardWeather = sampleForecast;
+    emitEvent('dashboard');
+    await until(() => evaluate('!document.querySelector("#weather-card").hidden'));
+    await reloadHome();
+    // Each size changes the viewport, so the canvas must refit without a page reload.
+    for (const [width, height] of [[1920, 1080], [1440, 900], [1280, 720], [1440, 1000]]) {
+      await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      await until(() => evaluate(`innerWidth === ${width} && innerHeight === ${height}`));
+      await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+      const fit = await evaluate('(()=>{const grid=document.querySelector(".dashboard-grid").getBoundingClientRect(),card=document.querySelector("#weather-card");return {bottomGap:innerHeight-grid.bottom,pageOverflow:document.documentElement.scrollHeight-innerHeight,weatherOverflow:card.scrollHeight-card.clientHeight}})()');
+      assert.ok(Math.abs(fit.bottomGap - 12) <= 1, `Home rows must end 12px above the ${width}×${height} bottom edge: ${JSON.stringify(fit)}`);
+      assert.ok(fit.pageOverflow <= 0, `Home must not need page scrolling at ${width}×${height}: ${JSON.stringify(fit)}`);
+      assert.equal(fit.weatherOverflow, 0, `The default weather height must show its forecast at ${width}×${height}: ${JSON.stringify(fit)}`);
+    }
+    const busyDay = await evaluate(`(()=>{
+      const events=document.querySelector('.dashboard-grid .day-events');
+      const buttons=Array.from({length:16},(_,index)=>{
+        const button=document.createElement('button');
+        button.className='event';
+        button.textContent='Sample event '+(index+1);
+        return button;
+      });
+      events.append(...buttons);
+      try {
+        const style=getComputedStyle(buttons[0]);
+        events.scrollTop=events.scrollHeight;
+        return {
+          compact:style.marginTop==='0px'&&style.paddingTop==='1px',
+          overflow:getComputedStyle(events).overflowY,
+          scrolled:events.scrollTop>0,
+          lastVisible:buttons.at(-1).getBoundingClientRect().bottom<=events.getBoundingClientRect().bottom+1
+        };
+      } finally { buttons.forEach(button=>button.remove()); }
+    })()`);
+    assert.deepEqual(busyDay, { compact:true, overflow:'auto', scrolled:true, lastVisible:true });
+    dashboardWeather = null;
+    emitEvent('dashboard');
+    await until(() => evaluate('document.querySelector("#weather-card").hidden'));
+  });
+  await t.test('Home resize drags keep one row height during the gesture and refit after release', async () => {
+    dashboardWeather = sampleForecast;
+    emitEvent('dashboard');
+    await until(() => evaluate('!document.querySelector("#weather-card").hidden'));
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    await reloadHome();
+    try {
+      await click('#home-edit-layout');
+      await until(() => evaluate('!!document.querySelector(".visual-grid-tile[data-widget=weather] .grid-resize-bottom-right")'));
+      const start = await evaluate('(()=>{const node=document.querySelector(".visual-grid-tile[data-widget=weather] .grid-resize-bottom-right"),rect=node.getBoundingClientRect();return {x:rect.left+rect.width/2,y:rect.top+rect.height/2,pitch:parseFloat(document.querySelector(".dashboard-grid").style.getPropertyValue("--dashboard-row-height")),position:document.querySelector(".visual-grid-tile[data-widget=weather]").dataset.position}})()');
+      assert.equal(start.position, '8,0,4,3');
+      // Move 3.2 rows: three whole rows count, and the row height must not change while the pointer is down,
+      // even though the taller widget raises the rows in use from 11 to 12.
+      const travel = (start.pitch + 8) * 3.2;
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: start.x, y: start.y, button: 'left', clickCount: 1 });
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: start.x, y: start.y + travel, button: 'left', buttons: 1 });
+      const during = await evaluate('(()=>({pitch:parseFloat(document.querySelector(".dashboard-grid").style.getPropertyValue("--dashboard-row-height")),position:document.querySelector(".visual-grid-tile[data-widget=weather]").dataset.position}))()');
+      assert.equal(during.pitch, start.pitch, 'Row height must stay fixed while a resize drag is active');
+      assert.equal(during.position, '8,0,4,6', 'Three rows of pointer travel must add three rows');
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: start.x, y: start.y + travel, button: 'left', clickCount: 1 });
+      await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+      const after = await evaluate('(()=>{const grid=document.querySelector(".dashboard-grid").getBoundingClientRect();return {pitch:parseFloat(document.querySelector(".dashboard-grid").style.getPropertyValue("--dashboard-row-height")),bottomGap:innerHeight-grid.bottom,position:document.querySelector(".visual-grid-tile[data-widget=weather]").dataset.position}})()');
+      assert.equal(after.position, '8,0,4,6', 'The resized widget keeps its new height after release');
+      assert.ok(after.pitch < start.pitch, 'Releasing a taller layout must refit rows to the new row count');
+      assert.ok(Math.abs(after.bottomGap - 12) <= 1, `The refit canvas must still end 12px above the bottom edge: ${JSON.stringify(after)}`);
+      const shortForecast = await evaluate(`(()=>{
+        const handle=document.querySelector('[data-widget=weather] .grid-resize-bottom-right');
+        for(let row=6;row>2;row--) handle.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true}));
+        const forecast=document.querySelector('#weather-days'),last=forecast.lastElementChild;
+        const handleTop=handle.getBoundingClientRect().top;
+        forecast.scrollTop=forecast.scrollHeight;
+        return {
+          overflow:getComputedStyle(forecast).overflowY,
+          scrolled:forecast.scrollTop>0,
+          reachable:last.getBoundingClientRect().bottom<=forecast.getBoundingClientRect().bottom+1,
+          fixedHandle:handle.getBoundingClientRect().top===handleTop,
+          inert:forecast.inert
+        };
+      })()`);
+      assert.deepEqual(shortForecast, { overflow: 'auto', scrolled: true, reachable: true, fixedHandle: true, inert: false });
+    } finally {
+      if (await evaluate('document.body.hasAttribute("data-home-editing")')) await click('#home-cancel-layout');
+      await until(() => evaluate('!document.body.hasAttribute("data-home-editing")'));
+      dashboardWeather = null;
+      emitEvent('dashboard');
+      await until(() => evaluate('document.querySelector("#weather-card").hidden'));
+    }
+  });
   await t.test('Home task rows draw no separator lines and keep the chores page lines', async () => {
     await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
     await click('[data-nav="home"]');
@@ -1246,6 +1342,8 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
       for (const width of [390, 1440]) {
         await send('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: false });
         await evaluate('scrollTo(0,0)');
+        // Wait for the viewport change to refit Home rows before taking the baseline.
+        await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
         const before = await geometry();
         await click('#home-edit-layout');
         await until(() => evaluate('!!document.querySelector(".dashboard-grid .widget-settings-toggle")'));

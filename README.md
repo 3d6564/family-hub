@@ -103,6 +103,8 @@ bottom on phones.
 and token widgets. **Calendar** is a separate full-calendar page showing the
 same events. Signed-in adults select **Edit layout** in the existing top header to
 change the widgets directly on Home.
+On desktop Home, scroll within a busy calendar day to see events that do not
+fit in the cell.
 Drag the move handles, resize from corners, or use arrow keys on a handle.
 Dragging inserts a widget before or after its drop target and closes its old
 slot. Other columns stay in place. Up and down arrow keys reorder neighboring
@@ -132,7 +134,10 @@ widgets. This does not change their saved editing positions or widths.
 Weather and token balances still require their household settings to be enabled.
 Forecast days wrap to fit the card, including five-day forecasts. The selected
 provider and household day count still determine how many days are available;
-the layout does not create missing forecast days.
+the layout does not create missing forecast days. Extra card height spreads the
+forecast evenly. If the forecast is too tall, scroll inside the Weather card.
+In the desktop layout editors, the forecast scrolls without moving the resize
+handles.
 To edit a paired display remotely, open **Settings > Screens > Edit layout** for
 that display. An inline workspace expands inside Screens, not in a modal or
 new window. Only adults can edit layouts.
@@ -154,6 +159,10 @@ Home Edit layout mode, rather than an unrelated browser-local override.
 Unscaled move and size controls are also available for touch screens.
 Widgets snap to a twelve-column grid; intersecting widgets move down without
 overlapping. Very small sizes and layouts beyond 96 rows are not accepted.
+Rows fill the browser height below the header, so the Home canvas uses the whole
+visible area without a bottom gap. Changing the number of rows in use resizes
+every row. Rows never drop below 48 px; a taller layout scrolls the page instead.
+Saved row numbers do not change.
 Choose **Save layout** to apply the draft, or **Cancel** to discard it.
 Saving a remote layout also reloads that screen's admin preview immediately,
 including when the actual display is offline. The admin's own dashboard does
