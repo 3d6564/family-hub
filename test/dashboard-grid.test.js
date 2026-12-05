@@ -1,6 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultDashboardGrid, normalizeDashboardGrid, changeDashboardGrid, reorderDashboardGrid, compactDashboardGrid, editingDashboardGrid } from '../public/dashboard-grid.js';
+import { defaultDashboardGrid, normalizeDashboardGrid, changeDashboardGrid, reorderDashboardGrid, compactDashboardGrid, editingDashboardGrid, fittedRowHeight } from '../public/dashboard-grid.js';
+
+test('fitted row heights fill the visible canvas and keep a readable minimum', () => {
+  // Desktop default: 1080 px viewport, 80 px canvas top, 12 px bottom padding, 11 rows, 8 px gaps.
+  assert.equal(fittedRowHeight(988, 11), 82.54);
+  assert.equal(fittedRowHeight(628, 11), 49.81);
+  // Below the minimum, rows stop shrinking and the page scrolls instead.
+  assert.equal(fittedRowHeight(300, 11), 48);
+  assert.equal(fittedRowHeight(1100, 24), 48);
+  for (const [available, rows] of [[988, 11], [808, 11], [628, 11], [1000, 12]]) {
+    const height = fittedRowHeight(available, rows);
+    assert.ok(height >= 48, `Rows must keep the 48 px minimum: ${height}`);
+    assert.ok(rows * height + (rows - 1) * 8 <= available, `Rows must not exceed ${available} px for ${rows} rows`);
+  }
+  assert.ok(fittedRowHeight(988, 0) > 0, 'A zero-row count must still return a usable row height');
+});
 
 test('visual grids validate bounded rectangles without changing legacy defaults', () => {
   const grid = defaultDashboardGrid();

@@ -24,13 +24,13 @@
 #home-layout-status{margin:0;color:var(--muted);font-size:.85rem}
 #home-layout-status:empty{display:none}
 body:not([data-view="home"]) .home-layout-actions,body:not([data-view="home"]) #home-layout-tools{display:none}
-body[data-view="home"] #app .layout{display:block;max-width:1500px;height:auto;padding:12px 20px 80px}
+body[data-view="home"] #app .layout{display:block;max-width:1500px;height:auto;padding:12px 20px 12px}
 body[data-view="home"] #app .layout>aside,body[data-view="calendar"] #app .layout>aside{display:none}
 body[data-view="calendar"] #app .layout{grid-template-columns:minmax(0,1fr)}
 html[data-dashboard-width="wide"] body[data-view="home"] #app .layout{max-width:none}
 html[data-dashboard-text="large"]{font-size:18px}
 html[data-dashboard-text="extra-large"]{font-size:20px}
-.dashboard-grid,.visual-grid-stage{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));grid-auto-rows:64px;gap:8px;align-items:stretch}
+.dashboard-grid,.visual-grid-stage{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));grid-auto-rows:var(--dashboard-row-height,64px);gap:8px;align-items:stretch}
 .dashboard-grid .day,.visual-grid-stage .day{min-height:0;overflow:hidden}
 #app .dashboard-grid>.card{display:block;position:relative;min-width:0;min-height:0;overflow:auto;margin:0;padding:12px;scrollbar-width:thin}
 #app .dashboard-grid>.card::-webkit-scrollbar{display:block;width:6px}
@@ -123,6 +123,14 @@ body[data-home-editing] #app .dashboard-grid>.card[data-editor-omitted="true"]{d
   #app .dashboard-grid>.calendar{display:flex;flex-direction:column}
   #app .dashboard-grid>.calendar .desktop-calendar{display:flex;flex:1;min-height:0;flex-direction:column}
   #app .dashboard-grid>.calendar .month-grid{flex:1;min-height:0}
+  #app .dashboard-grid .day-events{overflow-y:auto;scrollbar-width:thin}
+  #app .dashboard-grid .day-events .event{flex:none;min-height:0;margin:0;padding:1px 4px}
+  /* Share the card's spare height around the forecast, so a taller weather card centers it instead of leaving a blank band below. */
+  #app .dashboard-grid>#weather-card{display:flex;flex-direction:column}
+  body[data-home-editing] #app .dashboard-grid>#weather-card:not([data-editor-omitted="true"]){display:flex!important}
+  #app .dashboard-grid>#weather-card>.card-title{flex:none}
+  #app .dashboard-grid>#weather-card>#weather-days{flex:1 1 auto;align-content:space-evenly}
+  #app .dashboard-grid>#weather-card.visual-grid-tile>#weather-days{min-height:0;overflow:auto;align-content:safe space-evenly}
 }
 @media(max-width:760px){
   body[data-view="home"] #app>header{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;height:auto;min-height:58px;padding:8px 10px}

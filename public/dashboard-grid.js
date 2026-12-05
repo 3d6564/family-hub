@@ -1,5 +1,5 @@
 export const widgetNames = { calendar: 'Calendar', weather: 'Weather', routines: 'Routines', chores: 'Chores', tokens: 'Token balances' };
-const columns = 12, maxRows = 96, rowHeight = 64, gap = 8;
+const columns = 12, maxRows = 96, gap = 8, minRowHeight = 48;
 let settingsCount = 0;
 const overlaps = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 
@@ -128,6 +128,31 @@ export function editingDashboardGrid(value, visibility = {}) {
   return grid.map(item => placed.find(other => other.id === item.id));
 }
 
+/** Return the row height that fills the visible canvas, never below the readable minimum.
+ * Rows and gaps share the available height. Below the minimum, the page scrolls instead.
+ */
+export function fittedRowHeight(available, rows, spacing = gap) {
+  const count = Math.max(1, rows);
+  return Math.max(minRowHeight, Math.floor(((available - (count - 1) * spacing) / count) * 100) / 100);
+}
+
+/** Size the used grid rows to fill the space from the canvas top to the viewport bottom.
+ * Skip the update while a pointer gesture freezes the row height, so drag math stays stable.
+ */
+export function fitGridRows(stage, rows = Number(stage.dataset.gridRows) || 1) {
+  if (!stage.isConnected || stage.dataset.gridPitchFrozen === 'true') return;
+  stage.dataset.gridRows = String(rows);
+  const padding = Number.parseFloat(getComputedStyle(stage.parentElement).paddingBottom) || 0;
+  const top = stage.getBoundingClientRect().top + window.scrollY;
+  const available = document.documentElement.clientHeight - top - padding;
+  stage.style.setProperty('--dashboard-row-height', `${fittedRowHeight(available, rows)}px`);
+}
+
+/** Read the current row height so drag distances convert to rows at the visible scale. */
+function rowPitch(stage) {
+  return Number.parseFloat(stage.style.getPropertyValue('--dashboard-row-height')) || minRowHeight;
+}
+
 const widgetSelectors = {
   calendar: '.layout > .calendar', weather: '#weather-card',
   routines: 'aside [data-view="routines"]', chores: 'aside [data-view="chores"]', tokens: '#token-board',
@@ -170,8 +195,13 @@ export function createDashboardGrid() {
       node.style.gridRow = `${position.y + 1} / span ${position.h}`;
       if (stage.children[index] !== node) stage.insertBefore(node, stage.children[index] || null);
     }
+    fitGridRows(stage, Math.max(...packed.map(widget => widget.y + widget.h)));
   }
   new MutationObserver(render).observe(document.body, { attributes: true, attributeFilter: ['data-view'] });
+  // Refit when the viewport or the header height changes, so the canvas keeps filling the screen.
+  window.addEventListener('resize', () => fitGridRows(stage));
+  const header = document.querySelector('#app>header');
+  if (header && window.ResizeObserver) new ResizeObserver(() => fitGridRows(stage)).observe(header);
   const availability = new MutationObserver(render);
   for (const { node } of widgets) availability.observe(node, { attributes: true, attributeFilter: ['hidden'] });
   return {
@@ -370,6 +400,16 @@ export function createVisualGridEditor({ parent, grid, onChange, liveStage, conf
   function fit() {
     stage.dataset.viewportWide = String(innerWidth > 760);
   }
+  /** Rows used by widgets on screen. Omitted widgets stay off the canvas and do not add rows. */
+  function displayedRows() {
+    return Math.max(1, ...value.filter(item => !omitted.has(item.id)).map(item => item.y + item.h));
+  }
+  /** End a pointer gesture, then fit rows again to the final layout. */
+  function releaseGesture() {
+    gesture = null;
+    delete stage.dataset.gridPitchFrozen;
+    render();
+  }
   function render() {
     const order = [...value].sort((a, b) => a.y - b.y || a.x - b.x);
     for (const item of value) {
@@ -381,6 +421,7 @@ export function createVisualGridEditor({ parent, grid, onChange, liveStage, conf
       for (const input of panels.get(item.id).querySelectorAll('[data-grid-size]')) input.value = item[input.dataset.gridSize];
     }
     fit();
+    fitGridRows(stage, displayedRows());
     positionSettings();
   }
   function change(id, changes, base = value, kind = 'resize') {
@@ -428,22 +469,23 @@ export function createVisualGridEditor({ parent, grid, onChange, liveStage, conf
       event.preventDefault();
       button.focus();
       if (kind === 'move') tiles.get(item.id).setAttribute('data-widget-dragging', 'true');
+      stage.dataset.gridPitchFrozen = 'true';
       button.setPointerCapture(event.pointerId);
       gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, base: value.map(widget => ({ ...widget })), item: { ...value.find(widget => widget.id === item.id) } };
     });
     button.addEventListener('pointermove', event => {
       if (!gesture || gesture.id !== event.pointerId || disabled) return;
       const dx = Math.round((event.clientX - gesture.x) / ((stage.clientWidth + gap) / columns));
-      const dy = Math.round((event.clientY - gesture.y) / (rowHeight + gap));
+      const dy = Math.round((event.clientY - gesture.y) / (rowPitch(stage) + gap));
       change(item.id, adjustment(gesture.item, kind, corner, dx, dy), gesture.base, kind);
     });
-    button.addEventListener('pointerup', () => { tiles.get(item.id).removeAttribute('data-widget-dragging'); gesture = null; });
+    button.addEventListener('pointerup', () => { tiles.get(item.id).removeAttribute('data-widget-dragging'); releaseGesture(); });
     button.addEventListener('pointercancel', () => {
       if (gesture) { value = gesture.base; render(); onChange(value); }
       tiles.get(item.id).removeAttribute('data-widget-dragging');
-      gesture = null;
+      releaseGesture();
     });
-    button.addEventListener('lostpointercapture', () => { tiles.get(item.id).removeAttribute('data-widget-dragging'); gesture = null; });
+    button.addEventListener('lostpointercapture', () => { tiles.get(item.id).removeAttribute('data-widget-dragging'); releaseGesture(); });
     return button;
   }
   function adjustment(item, kind, corner, dx, dy) {
@@ -525,7 +567,10 @@ export function createVisualGridEditor({ parent, grid, onChange, liveStage, conf
       settings.querySelector('input,select')?.focus({ preventScroll: true });
     };
     const original = [...tile.children].map(node => [node, node.inert]);
-    original.forEach(([node]) => { node.inert = true; });
+    original.forEach(([node]) => {
+      // Forecast entries have no actions and must remain reachable when the card is short.
+      if (node.id !== 'weather-days') node.inert = true;
+    });
     cleanup.push(() => original.forEach(([node, inert]) => { node.inert = inert; }));
     tile.prepend(title);
     const corners = ['top-left', 'top-right', 'bottom-left', 'bottom-right'].map(corner => handle(item, 'resize', corner));
@@ -590,7 +635,7 @@ export function createVisualGridEditor({ parent, grid, onChange, liveStage, conf
         target.visualViewport?.removeEventListener('scroll', positionSettings);
       }
       popoverSize.disconnect(); popover.remove();
-      observer.disconnect(); cleanup.forEach(work => work()); stage.classList.remove('visual-grid-stage'); shell.remove();
+      observer.disconnect(); cleanup.forEach(work => work()); stage.classList.remove('visual-grid-stage'); delete stage.dataset.gridPitchFrozen; shell.remove();
     },
   };
 }
