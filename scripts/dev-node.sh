@@ -16,7 +16,11 @@ fi
 for entry in src public test migrations scripts docs package.json package-lock.json; do
   args+=(--volume "$root/$entry:/workspace/$entry")
 done
-if [[ ${1:-} != install && ${1:-} != ci && ${1:-} != audit && ${1:-} != view ]]; then
+if [[ ${1:-} == preview ]]; then
+  args+=(--publish 127.0.0.1:3100:3100
+    --env DATABASE_PATH=:memory: --env PORT=3100 --env SITE_URL=http://127.0.0.1:3100)
+  exec "$runtime" "${args[@]}" "$image" node src/server.js
+elif [[ ${1:-} != install && ${1:-} != ci && ${1:-} != audit && ${1:-} != view ]]; then
   args+=(--network none)
 fi
 exec "$runtime" "${args[@]}" "$image" npm "$@"
