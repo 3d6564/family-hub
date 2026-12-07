@@ -269,15 +269,27 @@ Changing `SITE_URL` alone does not update the kiosk address.
 
 ## Develop locally
 
-Requirements: Node.js 22 and npm.
+Requirements: Node.js 22 and npm. See [Contributing](CONTRIBUTING.md#set-up-the-project)
+for a Node.js 22 container and a loopback-only preview when these tools are
+not installed on the host.
 
 ```sh
-cp .env.example .env
-npm install
-npm start
+npm ci
+npm run check
+npm test
+env -i PATH="$PATH" HOME="$HOME" DATABASE_PATH=:memory: PORT=3100 \
+  SITE_URL=http://127.0.0.1:3100 npm start
 ```
 
-Open `http://localhost:3000`. Run `npm run check` and `npm test` before a change is merged.
+Run the preview on a trusted development machine with inbound access to port
+3100 blocked. Family Hub listens on all interfaces. Open
+`http://127.0.0.1:3100`, choose **Start new**, and enter sample household and
+adult details. Open the affected screen and record what you verified. Do not
+restore a household backup or connect live integrations. The database starts
+empty and is discarded when you stop the app with Ctrl+C.
+
+Follow the [release approval rule](CONTRIBUTING.md#before-publishing-an-image)
+before creating a version tag or starting the Release workflow.
 
 Optional settings browser checks use an already installed Chromium binary, with
 no added package. Set `FAMILY_HUB_TEST_BROWSER` to its executable path before

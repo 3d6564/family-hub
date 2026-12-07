@@ -33,14 +33,31 @@ FAMILY_HUB_DEV_BROWSER=1 bash scripts/dev-node.sh test
 The image build downloads Chromium. Tests still run without network access.
 Chromium is not added to the production image or application dependencies.
 
+To open an affected screen without a host Node.js install, run:
+
 ```bash
-npm ci
-cp .env.example .env
+bash scripts/dev-node.sh preview
 ```
 
-Follow `README.md` to create local adult accounts and start the service. Use
-only local test data. Do not use a production household database, backup,
-calendar feed URL, API key, password, session, or pairing code for development.
+Open `http://127.0.0.1:3100` in your browser. Choose **Start new**, create a
+sample account, and open the affected screen. The preview publishes the port
+only on IPv4 loopback. Stop it with Ctrl+C to discard the in-memory database.
+Do not connect live integrations.
+
+To check first launch automatically in the offline browser container, run:
+
+```bash
+FAMILY_HUB_DEV_BROWSER=1 bash scripts/dev-node.sh exec --offline --call 'bash scripts/dev-preview.sh'
+```
+
+This starts the app with an in-memory database and opens its local address in
+headless Chromium. It clicks **Start new**, checks that the account form is
+visible, and stops the app. Open other affected screens separately.
+
+If you have Node.js and npm on the host, follow [Develop locally](README.md#develop-locally)
+to open the app with a disposable database. Use only sample data. Do not use a
+production household database, backup, calendar feed URL, API key, password,
+session, or pairing code for development.
 
 ## Select work
 
@@ -121,6 +138,23 @@ CI uses Node.js 22 and runs `npm ci` before the same checks. If a required check
 cannot run, report the command, reason, and remaining risk. For a user-interface
 change, also report the viewport classes checked and any visual check that could
 not be completed.
+
+## Before publishing an image
+
+1. Run the required checks locally. For a UI change, also open the affected
+   screen on the local app with disposable data. Record the screen, what you
+   checked, and the result in the change summary.
+2. Stop if a check fails, a required check is missing, or the project owner has
+   not accepted the change for release. Do not create or push a version tag,
+   dispatch the Release workflow, create a GitHub release, or move `stable`
+   to test a change.
+3. After local verification and release approval, use the existing Release
+   workflow for the accepted version. The workflow runs CI and image smoke
+   checks before publishing the versioned release. Prereleases do not move
+   `stable`.
+
+Do not use the live Pi, Portainer, or the production data volume for local
+verification.
 
 ## Review handoff
 
