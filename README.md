@@ -52,6 +52,11 @@ Calendar events appear in start-time order across calendars and local reminders.
 Calendar order breaks ties when events start at the same time. Week-start settings
 are under **Calendars → Calendar display preferences**. Manage private or public
 iCal feeds and Google Calendar together under **Settings → Calendars**.
+If an iCal feed fails, the calendar shows the last successful events for that
+feed and date range when available. It marks them as saved data and shows the
+last refresh time in UTC. This bounded cache stays in memory and resets when the
+service restarts. If the range has no saved result, the feed shows no events;
+other calendars and local reminders remain visible.
 Use **Account connections** to manage the Google account separately from its calendars.
 Select **Add a calendar** to choose a source
 type. Test an iCal feed before saving it. The saved-calendar list shows each

@@ -102,6 +102,7 @@ html.display-dim[data-theme],body.display-dim[data-theme]{--ink:#e8eaed;--muted:
 .connection-status[data-state],#list-status[data-state]{padding:8px 10px;border-left:3px solid var(--accent);border-radius:4px;background:color-mix(in srgb,var(--mint) 55%,var(--paper));color:var(--ink)}
 .connection-status[data-state="stale"],#list-status[data-state="empty"]{border-left-color:var(--accent);background:color-mix(in srgb,var(--sand) 55%,var(--paper))}
 .connection-status[data-state="error"],#list-status[data-state="error"]{border-left-color:var(--danger);background:color-mix(in srgb,var(--danger) 12%,var(--paper));color:var(--danger)}
+.event.stale:not(:focus-visible),.agenda-event.stale:not(:focus-visible){outline:1px dashed var(--accent);outline-offset:-2px}
 .settings-panel{padding:16px}
 .settings-panel h3{margin-bottom:10px}
 .settings-form{gap:10px;margin-bottom:14px}

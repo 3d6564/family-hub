@@ -589,7 +589,7 @@ test('one feed failure does not hide local reminders or other feed events', asyn
   const response = await fetch(`${base}/api/calendar/events?from=2026-09-01T00:00:00.000Z&to=2026-10-01T00:00:00.000Z`, { headers });
   const body = await response.json();
   assert.deepEqual(body.events.map((event) => event.title), ['Local', 'Working', 'Also working']);
-  assert.deepEqual(body.errors, [{ feedId: 1, calendar: 'Broken', message: 'Could not load Broken. Check the calendar connection and try again.' }]);
+  assert.deepEqual(body.errors, [{ feedId: 1, calendar: 'Broken', message: 'Could not load Broken. No saved events are available for this date range. Check the calendar connection and try again.' }]);
   const statuses = await (await fetch(`${base}/api/calendar/feeds`, { headers })).json();
   assert.equal(statuses.find(feed => feed.name === 'Broken').status.state, 'error');
   assert.equal(statuses.find(feed => feed.name === 'Broken').status.lastSuccessAt, null);
@@ -597,6 +597,156 @@ test('one feed failure does not hide local reminders or other feed events', asyn
   assert.ok(statuses.find(feed => feed.name === 'Working').status.lastSuccessAt);
   assert.equal(JSON.stringify(statuses).includes('secret.example'), false);
   assert.equal(JSON.stringify(body).includes('secret.example'), false);
+});
+
+test('calendar feed failures use household-, feed-, and range-scoped saved events (issue #60)', async (t) => {
+  const previousOrigin = process.env.APP_ORIGIN;
+  process.env.APP_ORIGIN = 'http://127.0.0.1';
+  t.after(() => previousOrigin === undefined ? delete process.env.APP_ORIGIN : process.env.APP_ORIGIN = previousOrigin);
+
+  const db = database(), home = household(db, 'Home'), otherHome = household(db, 'Other home');
+  const adult = Number(db.prepare("INSERT INTO users(household_id,email,name,password_hash,role) VALUES (?,?,?,?,'adult')")
+    .run(home, 'calendar-cache@example.test', 'Adult', 'unused').lastInsertRowid);
+  const otherAdult = Number(db.prepare("INSERT INTO users(household_id,email,name,password_hash,role) VALUES (?,?,?,?,'adult')")
+    .run(otherHome, 'calendar-cache-other@example.test', 'Other adult', 'unused').lastInsertRowid);
+  const insertFeed = (householdId, name, url, color) => Number(db.prepare('INSERT INTO calendar_feeds(household_id,name,url,color) VALUES (?,?,?,?)')
+    .run(householdId, name, url, color).lastInsertRowid);
+  const familyUrl = 'https://calendar.example.test/family.ics';
+  const workingUrl = 'https://calendar.example.test/working.ics';
+  const otherUrl = 'https://calendar.example.test/other.ics';
+  const replacementUrl = 'https://calendar.example.test/replacement.ics';
+  const familyFeedId = insertFeed(home, 'Family', familyUrl, '#111111');
+  const workingFeedId = insertFeed(home, 'Working', workingUrl, '#222222');
+  const otherFeedId = insertFeed(otherHome, 'Other household', otherUrl, '#333333');
+  db.prepare('INSERT INTO local_reminders(household_id,title,starts_at,created_by) VALUES (?,?,?,?)')
+    .run(home, 'Local reminder', '2026-09-10T12:00:00.000Z', adult);
+
+  let familyResult = 'First family event', workingResult = 'Working event', otherResult = 'fail';
+  const eventFor = (feed, title, from) => {
+    const start = new Date(from.getTime() + 60 * 60 * 1000).toISOString();
+    return {
+      id: `${feed.id}:${title.toLowerCase().replaceAll(' ', '-')}`,
+      title,
+      start: { dateTime: start },
+      end: { dateTime: new Date(Date.parse(start) + 30 * 60 * 1000).toISOString() },
+      color: feed.color,
+      calendar: feed.name,
+      source: 'ical',
+    };
+  };
+  const feedFetcher = async (feed, from) => {
+    if (feed.url === familyUrl) {
+      if (familyResult === 'fail') throw new Error('synthetic-private-feed-response');
+      return familyResult === 'empty' ? [] : [eventFor(feed, familyResult, from)];
+    }
+    if (feed.url === workingUrl) {
+      if (workingResult === 'fail') throw new Error('synthetic-private-feed-response');
+      return workingResult === 'empty' ? [] : [eventFor(feed, workingResult, from)];
+    }
+    if ([otherUrl, replacementUrl].includes(feed.url)) {
+      if (otherResult === 'fail') throw new Error('synthetic-private-feed-response');
+      return otherResult === 'empty' ? [] : [eventFor(feed, otherResult, from)];
+    }
+    throw new Error('Unexpected synthetic feed.');
+  };
+
+  const homeToken = createSession(db, { householdId: home, userId: adult });
+  const otherToken = createSession(db, { householdId: otherHome, userId: otherAdult });
+  const server = createApp(db, { fetchFeedEvents: feedFetcher }).listen(0);
+  t.after(() => { server.close(); db.close(); });
+  await new Promise(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headersFor = token => ({
+    cookie: `family_user_session=${token}`,
+    origin: 'http://127.0.0.1',
+    'x-csrf-token': '1',
+    'content-type': 'application/json',
+  });
+  const homeHeaders = headersFor(homeToken), otherHeaders = headersFor(otherToken);
+  const firstRange = { from: '2026-09-01T00:00:00.000Z', to: '2026-10-01T00:00:00.000Z' };
+  const secondRange = { from: '2026-10-01T00:00:00.000Z', to: '2026-11-01T00:00:00.000Z' };
+  const readEvents = async (headers, range) => {
+    const query = new URLSearchParams(range);
+    const response = await fetch(`${base}/api/calendar/events?${query}`, { headers: { cookie: headers.cookie } });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const titles = result => result.events.map(event => event.title).sort();
+
+  let result = await readEvents(homeHeaders, firstRange);
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(titles(result), ['First family event', 'Local reminder', 'Working event']);
+
+  familyResult = 'fail';
+  workingResult = 'fail';
+  result = await readEvents(homeHeaders, firstRange);
+  assert.deepEqual(titles(result), ['First family event', 'Local reminder', 'Working event']);
+  assert.deepEqual(result.errors.map(error => error.feedId), [familyFeedId, workingFeedId]);
+  assert.match(result.errors[0].message, /Showing saved events.*last successful refresh was \d{4}-\d{2}-\d{2}T.*Z/i);
+  assert.doesNotMatch(JSON.stringify(result), /synthetic-private-feed-response|calendar\.example\.test/);
+
+  result = await readEvents(homeHeaders, secondRange);
+  assert.deepEqual(titles(result), []);
+  assert.ok(result.errors.every(error => /No saved events are available for this date range/.test(error.message)));
+  assert.doesNotMatch(JSON.stringify(result), /First family event|Working event/);
+
+  result = await readEvents(otherHeaders, firstRange);
+  assert.deepEqual(result.events, []);
+  assert.match(result.errors[0].message, /No saved events are available for this date range/);
+  assert.doesNotMatch(JSON.stringify(result), /First family event|Working event/);
+
+  familyResult = 'Recovered family event';
+  workingResult = 'Recovered working event';
+  result = await readEvents(homeHeaders, firstRange);
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(titles(result), ['Local reminder', 'Recovered family event', 'Recovered working event']);
+
+  familyResult = 'empty';
+  result = await readEvents(homeHeaders, firstRange);
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(titles(result), ['Local reminder', 'Recovered working event']);
+
+  familyResult = 'fail';
+  result = await readEvents(homeHeaders, firstRange);
+  assert.deepEqual(titles(result), ['Local reminder', 'Recovered working event']);
+  assert.match(result.errors[0].message, /No saved events are available for this date range\. Last successful refresh was \d{4}-\d{2}-\d{2}T.*Z/i);
+
+  familyResult = 'Before disable';
+  result = await readEvents(homeHeaders, firstRange);
+  assert.ok(titles(result).includes('Before disable'));
+  let response = await fetch(`${base}/api/calendar/feeds/${familyFeedId}`, {
+    method: 'PATCH', headers: homeHeaders, body: JSON.stringify({ enabled: false }),
+  });
+  assert.equal(response.status, 200);
+  familyResult = 'fail';
+  result = await readEvents(homeHeaders, firstRange);
+  assert.ok(!titles(result).includes('Before disable'));
+  assert.ok(!result.errors.some(error => error.feedId === familyFeedId));
+  response = await fetch(`${base}/api/calendar/feeds/${familyFeedId}`, {
+    method: 'PATCH', headers: homeHeaders, body: JSON.stringify({ enabled: true }),
+  });
+  assert.equal(response.status, 200);
+  result = await readEvents(homeHeaders, firstRange);
+  assert.ok(!titles(result).includes('Before disable'));
+  assert.match(result.errors.find(error => error.feedId === familyFeedId).message, /No saved events are available for this date range/);
+
+  otherResult = 'Saved other-household event';
+  result = await readEvents(otherHeaders, firstRange);
+  assert.ok(titles(result).includes('Saved other-household event'));
+  response = await fetch(`${base}/api/calendar/feeds/${otherFeedId}`, { method: 'DELETE', headers: otherHeaders });
+  assert.equal(response.status, 204);
+  response = await fetch(`${base}/api/calendar/feeds`, {
+    method: 'POST', headers: otherHeaders,
+    body: JSON.stringify({ name: 'Replacement feed', url: replacementUrl, color: '#444444' }),
+  });
+  assert.equal(response.status, 201);
+  const replacement = await response.json();
+  assert.equal(replacement.id, otherFeedId, 'reuses the deleted highest feed ID to verify its saved range was removed');
+  otherResult = 'fail';
+  result = await readEvents(otherHeaders, firstRange);
+  assert.deepEqual(result.events, []);
+  assert.match(result.errors[0].message, /No saved events are available for this date range/);
+  assert.doesNotMatch(JSON.stringify(result), /Saved other-household event/);
 });
 
 test('the kiosk origin keeps secure cookies and rejects a different HTTP origin', async (t) => {
