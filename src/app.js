@@ -38,6 +38,20 @@ function emit(householdId, event = 'update') {
   for (const res of clients.get(householdId) || []) res.write(`event: ${event}\ndata: {}\n\n`);
 }
 function asyncRoute(fn) { return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next); }
+const MAX_CALENDAR_EVENT_CACHE_ENTRIES = 100;
+const MAX_CALENDAR_EVENT_CACHE_BYTES = 16 * 1024 * 1024;
+
+function estimatedCalendarEventBytes(events) {
+  let bytes = events.length * 256;
+  for (const event of events) {
+    for (const value of [event?.id, event?.title, event?.description, event?.location, event?.color, event?.calendar,
+      event?.source, event?.start?.date, event?.start?.dateTime, event?.end?.date, event?.end?.dateTime]) {
+      if (typeof value === 'string') bytes += value.length * 2;
+    }
+  }
+  return bytes;
+}
+
 function screenMetrics(body = {}) {
   const integer = (value, max = 20000) => Number.isInteger(value) && value > 0 && value <= max ? value : null;
   const metrics = {
@@ -55,10 +69,47 @@ function saveDeviceScreen(db, token, metrics) {
   db.prepare("UPDATE sessions SET screen_width=?,screen_height=?,viewport_width=?,viewport_height=?,pixel_ratio=?,last_seen_at=CURRENT_TIMESTAMP WHERE token_hash=? AND kind='device'").run(metrics.screenWidth, metrics.screenHeight, metrics.viewportWidth, metrics.viewportHeight, metrics.pixelRatio, digest(token));
 }
 
-/** Build the Express application around an opened database. */
+/** Build the Express app with bounded, process-local iCal fallback data. */
 export function createApp(db, dependencies = {}) {
   // Only safe connection outcomes are retained; provider errors can contain secrets.
   const weatherAttempts = new Map(), calendarAttempts = new Map();
+  const calendarEventCache = new Map();
+  let calendarEventCacheBytes = 0;
+  function removeCachedCalendarEvents(key) {
+    const cached = calendarEventCache.get(key);
+    if (!cached) return;
+    calendarEventCache.delete(key);
+    calendarEventCacheBytes -= cached.bytes;
+  }
+  function clearCalendarEventCache(householdId, feedId) {
+    const prefix = `${householdId}:${feedId}:`;
+    for (const key of calendarEventCache.keys()) {
+      if (key.startsWith(prefix)) removeCachedCalendarEvents(key);
+    }
+  }
+  function getCachedCalendarEvents(key) {
+    const cached = calendarEventCache.get(key);
+    if (!cached) return null;
+    calendarEventCache.delete(key);
+    calendarEventCache.set(key, cached);
+    return cached;
+  }
+  function saveCalendarEventCache(key, events, lastSuccessAt) {
+    const bytes = estimatedCalendarEventBytes(events);
+    removeCachedCalendarEvents(key);
+    if (bytes > MAX_CALENDAR_EVENT_CACHE_BYTES) return;
+    while (calendarEventCache.size >= MAX_CALENDAR_EVENT_CACHE_ENTRIES || calendarEventCacheBytes + bytes > MAX_CALENDAR_EVENT_CACHE_BYTES) {
+      const oldestKey = calendarEventCache.keys().next().value;
+      if (oldestKey === undefined) return;
+      removeCachedCalendarEvents(oldestKey);
+    }
+    calendarEventCache.set(key, { events, lastSuccessAt, bytes });
+    calendarEventCacheBytes += bytes;
+  }
+  function enabledFeedMatches(householdId, feed) {
+    const current = db.prepare('SELECT name,url,color,enabled FROM calendar_feeds WHERE id=? AND household_id=?').get(feed.id, householdId);
+    return !!current?.enabled && current.name === feed.name && current.url === feed.url && current.color === feed.color;
+  }
   const googleCalendar = createGoogleCalendarConnector(db, {
     key: dependencies.integrationKey,
     clientId: dependencies.googleOAuthClientId,
@@ -674,7 +725,11 @@ export function createApp(db, dependencies = {}) {
     if (!name) return res.status(400).json({ error: 'Calendar name is required and must be 80 characters or fewer.' });
     if (!/^#[0-9a-f]{6}$/i.test(color || '')) return res.status(400).json({ error: 'Calendar color must be a six-digit hex color.' });
     if (!validation.valid) return res.status(400).json({ error: validation.error });
-    db.prepare('UPDATE calendar_feeds SET name=?,url=?,color=?,enabled=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(name, validation.url, color, req.body.enabled === undefined ? feed.enabled : +!!req.body.enabled, feed.id);
+    const enabled = req.body.enabled === undefined ? feed.enabled : +!!req.body.enabled;
+    db.prepare('UPDATE calendar_feeds SET name=?,url=?,color=?,enabled=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(name, validation.url, color, enabled, feed.id);
+    if (name !== feed.name || color !== feed.color || validation.url !== feed.url || enabled !== feed.enabled) {
+      clearCalendarEventCache(req.auth.household_id, feed.id);
+    }
     if (validation.url !== feed.url) calendarAttempts.get(req.auth.household_id)?.delete(feed.id);
     emit(req.auth.household_id, 'calendar'); res.json({ ok: true });
   });
@@ -682,6 +737,7 @@ export function createApp(db, dependencies = {}) {
     const result = db.prepare('DELETE FROM calendar_feeds WHERE id=? AND household_id=?').run(req.params.id, req.auth.household_id);
     if (!result.changes) return res.status(404).json({ error: 'Calendar feed not found.' });
     calendarAttempts.get(req.auth.household_id)?.delete(Number(req.params.id));
+    clearCalendarEventCache(req.auth.household_id, Number(req.params.id));
     emit(req.auth.household_id, 'calendar'); res.status(204).end();
   });
   app.put('/api/calendar/feed-order', requireAdult, (req, res) => {
@@ -700,13 +756,31 @@ export function createApp(db, dependencies = {}) {
     calendarAttempts.set(req.auth.household_id, statuses);
     for (const feed of feeds) {
       const lastAttemptAt = new Date().toISOString();
+      const cacheKey = `${req.auth.household_id}:${feed.id}:${from.toISOString()}:${to.toISOString()}`;
       try {
         const feedEvents = await (dependencies.fetchFeedEvents || fetchFeedEvents)(feed, from, to);
-        events.push(...feedEvents.map((event) => ({ event, order: feed.sort_order })));
-        statuses.set(feed.id, { state: 'ok', lastAttemptAt, lastSuccessAt: lastAttemptAt });
-      } catch (error) {
+        if (!enabledFeedMatches(req.auth.household_id, feed)) {
+          clearCalendarEventCache(req.auth.household_id, feed.id);
+          continue;
+        }
+        const lastSuccessAt = new Date().toISOString();
+        saveCalendarEventCache(cacheKey, feedEvents, lastSuccessAt);
+        for (const event of feedEvents) events.push({ event, order: feed.sort_order });
+        statuses.set(feed.id, { state: 'ok', lastAttemptAt, lastSuccessAt });
+      } catch {
+        if (!enabledFeedMatches(req.auth.household_id, feed)) {
+          clearCalendarEventCache(req.auth.household_id, feed.id);
+          continue;
+        }
+        const cached = getCachedCalendarEvents(cacheKey);
         statuses.set(feed.id, { state: 'error', lastAttemptAt, lastSuccessAt: statuses.get(feed.id)?.lastSuccessAt || null });
-        errors.push({ feedId: feed.id, calendar: feed.name, message: `Could not load ${feed.name}. Check the calendar connection and try again.` });
+        if (cached) for (const event of cached.events) events.push({ event, order: feed.sort_order });
+        const recovery = cached
+          ? cached.events.length
+            ? `Showing saved events. Last successful refresh was ${cached.lastSuccessAt}.`
+            : `No saved events are available for this date range. Last successful refresh was ${cached.lastSuccessAt}.`
+          : 'No saved events are available for this date range.';
+        errors.push({ feedId: feed.id, calendar: feed.name, message: `Could not load ${feed.name}. ${recovery} Check the calendar connection and try again.` });
       }
     }
     const google = await googleCalendar.readEvents(req.auth.household_id, from, to);

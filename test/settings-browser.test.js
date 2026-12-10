@@ -50,6 +50,7 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
   };
   let weather = { enabled: false, location: 'Sample city', provider: 'open-meteo', units: 'f', days: 5, refreshMinutes: 30, hasKey: { openweathermap: true }, status: { state: 'disabled' } };
   let feeds = [{ id: 1, name: 'Sample calendar', color: '#4285f4', enabled: 1, status: { state: 'not_checked' } }];
+  let calendarResponse = { events: [], errors: [] };
   let sampleMembers = [{ id: 1, name: 'Sample adult', role: 'adult', has_email: 1 }, { id: 2, name: 'Sample child', role: 'child', has_email: 0 }];
   let screens = [{ id: 3, device_name: 'Sample screen', last_seen_at: '2026-10-25 12:00:00', screen_width: 1280, screen_height: 720, viewport_width: 1280, viewport_height: 720, pixel_ratio: 1 }];
   const server = http.createServer(async (req, res) => {
@@ -64,7 +65,7 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     if (route === '/api/release') return json({ version: '0.3.3', channel: 'release' });
     if (route === '/api/dashboard') dashboardReads += 1;
     if (route === '/api/dashboard') return failDashboardLoad ? json({ error: 'Sample dashboard unavailable.' }, 503) : json({ today: '2026-10-25', routines: [{ id: 1, title: 'Read together', child_id: 2, child_name: 'Sample child', period: 'bedtime', completed: routineDone }], chores: [{ id: 1, title: 'Set the table', assignee_name: 'Sample child', reward_quarters: 2, completed: choreDone }], plans: [], weather: dashboardWeather });
-    if (route === '/api/calendar/events') return json({ events: [], errors: [] });
+    if (route === '/api/calendar/events') return json(calendarResponse);
     if (route === '/api/tokens') {
       if (req.headers.referer?.includes('layoutEditor=1')) editorTokenReads += 1;
       if (holdTokens && req.headers.referer?.includes('layoutEditor=1')) await holdTokens;
@@ -238,6 +239,65 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
   await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/#settings` });
   await until(() => evaluate('!!document.querySelector("#settings-tab-screens")')).catch(async error => { throw new Error(`${error.message} ${exceptions.join('; ')} ${await evaluate('document.body.innerText.slice(0,500)')}`); });
   await screenshot('settings-display-desktop');
+
+  await t.test('calendar marks saved feed events as stale on desktop and phone', async () => {
+    const start = new Date(); start.setHours(12, 0, 0, 0);
+    const end = new Date(start.getTime() + 30 * 60 * 1000);
+    const lastRefresh = '2026-12-10T12:34:56.000Z';
+    const event = (id, title, source, calendar = 'Sample calendar') => ({
+      id, title, start: { dateTime: start.toISOString() }, end: { dateTime: end.toISOString() },
+      color: '#4285f4', calendar, source,
+    });
+    calendarResponse = {
+      events: [
+        event('1:saved-event', 'Saved feed event', 'ical'),
+        event('2:fresh-event', 'Fresh feed event', 'ical', 'Other calendar'),
+        event('local:1', 'Local reminder', 'local reminder'),
+      ],
+      errors: [{ feedId: 1, calendar: 'Sample calendar', message: `Could not load Sample calendar. Showing saved events. Last successful refresh was ${lastRefresh}. Check the calendar connection and try again.` }],
+    };
+    await evaluate('location.hash="#calendar"');
+    await until(() => evaluate('document.body.dataset.view === "calendar"'));
+    await click('#today');
+    await until(() => evaluate('!!document.querySelector("#month-grid .event.stale")'));
+    const desktop = await evaluate(`(()=>{const stale=document.querySelector('#month-grid .event.stale'),fresh=document.querySelector('#month-grid [aria-label="Fresh feed event"]'),local=document.querySelector('#month-grid [aria-label="Local reminder"]');return {staleLabel:stale.getAttribute('aria-label'),staleOutline:getComputedStyle(stale).outlineStyle,freshStale:fresh.classList.contains('stale'),localStale:local.classList.contains('stale'),warning:document.querySelector('#calendar-errors').textContent,warningRole:document.querySelector('#calendar-errors').getAttribute('role'),scrollWidth:document.documentElement.scrollWidth,innerWidth}})()`);
+    assert.match(desktop.staleLabel, /saved calendar data.*out of date/i);
+    assert.equal(desktop.staleOutline, 'dashed');
+    assert.equal(desktop.freshStale, false);
+    assert.equal(desktop.localStale, false);
+    assert.match(desktop.warning, /Last successful refresh was 2026-12-10T12:34:56\.000Z/);
+    assert.equal(desktop.warningRole, 'status');
+    assert.ok(desktop.scrollWidth <= desktop.innerWidth);
+    await screenshot('calendar-stale-desktop');
+
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    const phone = await evaluate(`(()=>{const stale=document.querySelector('#month-agenda .agenda-event.stale');return {exists:!!stale,outline:stale&&getComputedStyle(stale).outlineStyle,scrollWidth:document.documentElement.scrollWidth,innerWidth}})()`);
+    assert.equal(phone.exists, true);
+    assert.equal(phone.outline, 'dashed');
+    assert.ok(phone.scrollWidth <= phone.innerWidth);
+    await screenshot('calendar-stale-phone');
+
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    await evaluate('location.hash="#home"');
+    await until(() => evaluate('document.body.dataset.view === "home" && document.documentElement.hasAttribute("data-dashboard-grid")'));
+    const home = await evaluate(`(()=>{const stale=document.querySelector('.dashboard-grid .calendar .event.stale');return {exists:!!stale,label:stale?.getAttribute('aria-label'),outline:stale&&getComputedStyle(stale).outlineStyle,scrollWidth:document.documentElement.scrollWidth,innerWidth}})()`);
+    assert.equal(home.exists, true);
+    assert.match(home.label, /saved calendar data.*out of date/i);
+    assert.equal(home.outline, 'dashed');
+    assert.ok(home.scrollWidth <= home.innerWidth);
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    const homePhone = await evaluate(`(()=>{const stale=document.querySelector('.dashboard-grid .calendar .event.stale');return {exists:!!stale,outline:stale&&getComputedStyle(stale).outlineStyle,scrollWidth:document.documentElement.scrollWidth,innerWidth}})()`);
+    assert.equal(homePhone.exists, true);
+    assert.equal(homePhone.outline, 'dashed');
+    assert.ok(homePhone.scrollWidth <= homePhone.innerWidth);
+
+    calendarResponse = { events: [], errors: [] };
+    await click('#today');
+    await until(() => evaluate('document.querySelectorAll(".event.stale, .agenda-event.stale").length === 0 && document.querySelector("#calendar-errors").hidden'));
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    await evaluate('location.hash="#settings"');
+    await until(() => evaluate('document.body.dataset.view === "settings"'));
+  });
 
   await t.test('desktop places appearance, mode, and settings at the rail bottom; mobile keeps header controls', async () => {
     await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
