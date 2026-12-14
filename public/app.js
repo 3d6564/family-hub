@@ -1,5 +1,5 @@
 import { calendarGridWindow, eventSpanDays } from './calendar-view.js';
-import { routinePeriodGroups } from './routine-view.js';
+import { createRecentRoutineCompletions, routinePeriodGroups, routineUndoKey } from './routine-view.js';
 import { createSettingsForms } from './settings-forms.js';
 import { createListsView } from './lists-view.js';
 import { createKioskInput } from './kiosk-input.js';
@@ -76,6 +76,7 @@ function fillMembers(){
 }
 async function reloadMembers(savedId){await loadSettings(['members']);const form=savedId&&$(`[data-member-edit="${savedId}"]`);if(form)settingsForms.mark(form,'Saved.')}
 const taskOverrides=new Map(),renderedMarkup=new WeakMap();
+const recentRoutineCompletions=createRecentRoutineCompletions({onExpire:()=>{if(dashboard)renderTasks()}});
 /** Write markup only when it changed, so unchanged widgets keep their controls, focus, and open groups. */
 function paintMarkup(el,html){if(!el||renderedMarkup.get(el)===html)return;el.innerHTML=html;renderedMarkup.set(el,html)}
 function taskKey(kind,item){return kind==='routine'?`routine:${item.id}:${item.child_id}`:`chore:${item.id}`}
@@ -90,14 +91,23 @@ function renderTasks(){
   const routines=dashboard.routines.map(r=>({...r,completed:taskDone('routine',r)})),chores=dashboard.chores.map(c=>({...c,completed:taskDone('chore',c)}));
   $('#routine-count').textContent=`${routines.filter(r=>r.completed).length} / ${routines.length}`;$('#chore-count').textContent=`${chores.filter(c=>c.completed).length} / ${chores.length}`;
   const periodLabels={morning:'Morning',after_school:'Afternoon',bedtime:'Bedtime'},currentPeriod=routinePeriod();shownRoutinePeriod=currentPeriod;
-  const groups=routinePeriodGroups(routines,currentPeriod,earlierRoutinePeriods());
+  const groups=routinePeriodGroups(routines,currentPeriod,earlierRoutinePeriods(),recentRoutineCompletions.keys());
   paintMarkup($('#routines'),groups.length?groups.map(({period,items,open})=>`<details class="routine-period" ${open?'open':''}><summary><span>${periodLabels[period]}</span><small class="muted">${items.length}</small></summary>${items.length?items.map(r=>`<div class="check-row"><label><input type="checkbox" data-routine="${r.id}" data-child="${r.child_id}"><span>${escape(r.title)} <small class="muted">${escape(r.child_name)}</small></span></label></div>`).join(''):empty('No routines in this period.')}</details>`).join(''):empty('No routines are due today.'));
   paintMarkup($('#chores'),chores.length?chores.map(c=>`<div class="check-row"><label><input type="checkbox" data-chore="${c.id}" data-reward="${Number(c.reward_quarters)||0}" data-title="${escapeAttribute(c.title)}" ${c.assignee_id?`data-assignee="${c.assignee_id}"`:''} ${c.assignee_id===null?'data-unassigned="1"':''}><span>${escape(c.title)} ${(c.assignee_name||c.earner_name)?`<small class="muted">${escape(c.assignee_name||c.earner_name)}</small>`:''}${rewardLabel(c)}</span></label></div>`).join(''):empty('No chores are due.'));
   syncTaskChecks();
 }
 /** Apply a confirmed change to the loaded task data. A one-time chore leaves the list, as it does on the server. */
 function commitTask(kind,input,completed,userId){
-  if(kind==='routine'){const row=dashboard.routines.find(r=>String(r.id)===input.dataset.routine&&String(r.child_id)===input.dataset.child);if(row)row.completed=completed;return}
+  if(kind==='routine'){
+    const row=dashboard.routines.find(r=>String(r.id)===input.dataset.routine&&String(r.child_id)===input.dataset.child);
+    if(row){
+      row.completed=completed;
+      const key=routineUndoKey(row);
+      // A past-period checkoff stays visible briefly so it can be unchecked again; any other outcome ends that window.
+      if(completed&&earlierRoutinePeriods().includes(row.period||'morning'))recentRoutineCompletions.add(key);else recentRoutineCompletions.remove(key);
+    }
+    return;
+  }
   const chore=dashboard.chores.find(c=>String(c.id)===input.dataset.chore);if(!chore)return;
   if(chore.recurrence==='once'&&completed){dashboard.chores=dashboard.chores.filter(c=>c!==chore);return}
   chore.completed=completed;
