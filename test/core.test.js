@@ -6,7 +6,7 @@ import path from 'node:path';
 import { openDatabase } from '../src/db.js';
 import { validateFamilyHubDatabase, writeBackup } from '../src/backup.js';
 import { calendarGridWindow, eventSpanDays } from '../public/calendar-view.js';
-import { routinePeriodGroups } from '../public/routine-view.js';
+import { createRecentRoutineCompletions, ROUTINE_UNDO_WINDOW_MS, routinePeriodGroups, routineUndoKey } from '../public/routine-view.js';
 import { chorePeriod, isChoreDue, isDimTime, monthKey, parseDays } from '../src/domain.js';
 import { assertSafeRemoteUrl, parseFeedEvents, validateFeedUrl } from '../src/ical.js';
 import { createApp } from '../src/app.js';
@@ -126,6 +126,42 @@ test('ended routine periods hide finished items and keep unfinished items', () =
   assert.deepEqual(overnight.map((group) => group.period), ['bedtime', 'morning', 'after_school']);
   assert.equal(overnight[1].items.length, 2);
   assert.equal(overnight[1].open, false);
+});
+
+test('overdue morning routine stays visible through the undo window, then hides on expiry (issue #63)', () => {
+  const morning = (childId, completed) => ({ id: 1, child_id: childId, title: 'Brush', period: 'morning', completed });
+  const titles = (groups) => groups.flatMap((group) => group.items.map((item) => `${item.title}:${item.child_id}`));
+  const timers = [];
+  let expiries = 0;
+  const recent = createRecentRoutineCompletions({
+    setTimer: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+    clearTimer: () => {},
+    onExpire: () => { expiries += 1; },
+  });
+  assert.equal(ROUTINE_UNDO_WINDOW_MS, 30000);
+
+  // Checkoff after the morning window: visible while its key is in the undo window, other children unaffected.
+  recent.add(routineUndoKey(morning(2, 1)));
+  assert.equal(timers.at(-1).ms, ROUTINE_UNDO_WINDOW_MS);
+  assert.ok(titles(routinePeriodGroups([morning(2, 1), morning(3, 1)], 'after_school', ['morning'], recent.keys())).includes('Brush:2'));
+  assert.equal(titles(routinePeriodGroups([morning(2, 1), morning(3, 1)], 'after_school', ['morning'], recent.keys())).includes('Brush:3'), false);
+  // The same checkoff also stays visible in the evening window.
+  assert.ok(titles(routinePeriodGroups([morning(2, 1)], 'bedtime', ['morning', 'after_school'], recent.keys())).includes('Brush:2'));
+
+  // Undo by unchecking: the item is unfinished again and stays visible without a key.
+  recent.remove(routineUndoKey(morning(2, 0)));
+  assert.ok(titles(routinePeriodGroups([morning(2, 0)], 'after_school', ['morning'], recent.keys())).includes('Brush:2'));
+  assert.equal(recent.keys().has(routineUndoKey(morning(2, 0))), false);
+
+  // No undo: when the window expires, the completed overdue item hides as before.
+  recent.add(routineUndoKey(morning(2, 1)));
+  timers.at(-1).fn();
+  assert.equal(expiries, 1);
+  assert.equal(titles(routinePeriodGroups([morning(2, 1)], 'after_school', ['morning'], recent.keys())).includes('Brush:2'), false);
+  assert.equal(routinePeriodGroups([morning(2, 1)], 'bedtime', ['morning', 'after_school'], recent.keys()).some((group) => group.period === 'morning'), false);
+
+  // Completing during its own window still behaves as before, with no undo key needed.
+  assert.ok(titles(routinePeriodGroups([morning(2, 1)], 'morning', [])).includes('Brush:2'));
 });
 
 test('calendar rolls to the current week in the live month final week', () => {

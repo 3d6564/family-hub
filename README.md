@@ -108,7 +108,10 @@ it. Suggestions use local data and do not send typed text to an online catalog.
 ## Home and layout editing
 
 **Home** is the landing dashboard, with calendar, weather, routines, chores,
-and token widgets. **Calendar** is a separate full-calendar page showing the
+and token widgets. An unfinished routine from an earlier period stays visible
+in later periods. Checking it off there keeps it visible for 30 seconds so it
+can be unchecked again; after that, the usual past-period hiding applies.
+**Calendar** is a separate full-calendar page showing the
 same events. Signed-in adults select **Edit layout** in the existing top header to
 change the widgets directly on Home.
 On desktop Home, scroll within a busy calendar day to see events that do not
