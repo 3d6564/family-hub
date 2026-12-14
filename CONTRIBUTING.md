@@ -22,8 +22,10 @@ cache live in named development volumes. The container mounts source files,
 not `.env`, household data, or backups. Checks run without network access.
 This environment does not start or change the deployed service.
 
-For real-browser checks against synthetic data, build the optional development
-image, then run the same tests with Chromium enabled:
+Automated browser tests use synthetic API responses. They check browser
+behavior, but do not test first-run setup or the real server. For these tests,
+build the optional development image, then run the same tests with Chromium
+enabled:
 
 ```bash
 podman build -f scripts/dev-browser.Dockerfile -t localhost/family-hub-dev-browser:node22 scripts
@@ -33,16 +35,19 @@ FAMILY_HUB_DEV_BROWSER=1 bash scripts/dev-node.sh test
 The image build downloads Chromium. Tests still run without network access.
 Chromium is not added to the production image or application dependencies.
 
-To open an affected screen without a host Node.js install, run:
+For a full-app local test, run the actual Family Hub server with an empty
+in-memory database:
 
 ```bash
 bash scripts/dev-node.sh preview
 ```
 
-Open `http://127.0.0.1:3100` in your browser. Choose **Start new**, create a
-sample account, and open the affected screen. The preview publishes the port
-only on IPv4 loopback. Stop it with Ctrl+C to discard the in-memory database.
-Do not connect live integrations.
+Open `http://127.0.0.1:3100` in your browser. Choose **Start new** and create a
+sample account. This preview runs the real server and supports account creation;
+it is the required check for user-facing UI, first-run, and end-to-end changes.
+It publishes the port only on IPv4 loopback. Stop it with Ctrl+C to discard the
+in-memory database. Do not connect live integrations. Do not use a synthetic
+browser-test server as a substitute for this full-app check.
 
 To check first launch automatically in the offline browser container, run:
 

@@ -101,6 +101,9 @@ Adults and paired displays can add
 items and check or uncheck them. Only adults can connect AnyList or delete
 completed items. Main navigation is on the left on wide screens and at the
 bottom on phones.
+The add field suggests common grocery and household names plus names from all
+enabled selected lists. A suggestion fills the field; select **Add item** to add
+it. Suggestions use local data and do not send typed text to an online catalog.
 
 ## Home and layout editing
 

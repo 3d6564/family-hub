@@ -122,6 +122,11 @@ CI uses Node.js 22 and runs `npm ci` before the same checks.
   it.
 - Keep tests deterministic and independent of production household data,
   secrets, and live providers.
+- For user-facing UI or first-run changes, verify the full application with
+  `bash scripts/dev-node.sh preview` as well as automated tests. This preview
+  runs the real server with an empty in-memory database and supports account
+  creation. Synthetic browser-test servers are supplemental; they do not verify
+  setup or end-to-end server behavior and must not be presented as the full app.
 - Do not invent replacement commands. If a required check cannot run, report
   the exact command, reason, and remaining risk.
 - For UI changes, report the viewport classes checked and any visual check that
