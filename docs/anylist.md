@@ -41,6 +41,28 @@ actions. Only adults can manage the connection or delete completed items.
 Unauthenticated visitors cannot read or change the list. Display revocation and
 the usual origin and request-verification checks still apply.
 
+The add-item field suggests common grocery and household names plus names from
+all enabled selected lists. Choosing one fills the field; select **Add item** to
+send it. The packaged catalog includes product variants and aliases. The
+browser matches typed text locally and does not send it to an outside catalog.
+
+### Local suggestion catalog
+
+The catalog at `public/list-item-catalog.json` combines selected generic food
+names from the [USDA FoodData Central Foundation Foods release of October 29,
+2026](https://fdc.nal.usda.gov/download-datasets) (CC0), selected labels and
+synonyms from [FoodOn's synonym file](https://github.com/FoodOntology/foodon/blob/master/foodon-synonyms.tsv)
+(CC BY 4.0), and manually curated brand and household entries.
+
+Selected names from the [Open Food Facts most-scanned products list](https://world.openfoodfacts.org/)
+help inform food coverage. Scan activity is a popularity signal, not a sales
+ranking. The catalog does not display scan counts or claim a sales order.
+Open Food Facts data is available under the [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/).
+Attribute that source and follow its share-alike terms when reusing or
+redistributing database contents. FoodOn terms are available under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); retain attribution
+to FoodOn when reusing or redistributing them.
+
 Adding an item already present leaves an active item unchanged, or unchecks the
 matching completed item. It does not create another entry. Item matching for this
 reuse ignores letter case; changes and deletion use item IDs. Family Hub does

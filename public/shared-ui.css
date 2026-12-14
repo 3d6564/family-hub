@@ -12,7 +12,7 @@ body[data-view]:not([data-view="settings"]) #app > nav button { color: var(--mut
 body[data-view]:not([data-view="settings"]) #app > nav button.active { color: var(--accent); background: var(--bg); }
 .item-form, #reminder-form, #edit-item-form, #reward-assignee-form { gap: 16px; }
 .item-form > label, #reminder-form > label, #edit-item-form > label, #reward-assignee-form > label,
-.item-edit-fields > label, .list-add-form > label {
+.item-edit-fields > label, .list-add-form > label, .list-add-field > label {
   display: grid; gap: 6px; color: var(--ink); font-size: .9rem; font-weight: 500;
 }
 .item-form input:not([type="checkbox"]), .item-form select,
@@ -69,6 +69,8 @@ body[data-view="lists"] #app .layout { max-width: 1500px; }
 #shared-list > .card-title { padding-bottom: 18px; border-bottom: 1px solid var(--line); }
 #list-refresh, .list-add-form button { min-height: 44px; border-radius: 6px; padding: 10px 16px; }
 .list-add-form button { flex: none; background: var(--primary-bg); border-color: var(--primary-bg); color: #fff; }
+.list-add-form .list-item-suggestion { display:flex; align-items:center; width:100%; min-height:44px; margin:0; padding:8px 10px; border:0; border-radius:4px; background:transparent; color:var(--ink); text-align:left; }
+.list-add-form .list-item-suggestion[aria-selected="true"],.list-add-form .list-item-suggestion:hover { background:var(--blue); color:var(--ink); }
 .list-add-form { gap: 10px; margin: 20px 0; }
 .shared-list-panel { padding: 18px; border-radius: 8px; }
 .shared-list-panel > h3 { font-size: 1.05rem; font-weight: 600; }
@@ -95,7 +97,7 @@ body[data-view="lists"] #app .layout { max-width: 1500px; }
 @media (max-width: 560px) {
   .shared-list-panel:not(:only-child) { padding: 14px; }
   .list-add-form { flex-wrap: wrap; align-items: flex-end; }
-  .list-add-form label { flex-basis: 180px; }
+  .list-add-form .list-add-field { flex-basis: 180px; }
   .activity-form-actions button { min-width: 90px; }
 }
 

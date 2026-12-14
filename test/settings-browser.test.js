@@ -176,7 +176,7 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     if (!/^[\w.-]+$/.test(filename)) { res.writeHead(404); return res.end(); }
     try {
       const bytes = fs.readFileSync(new URL(filename, publicRoot));
-      res.writeHead(200, { 'Content-Type': filename.endsWith('.js') ? 'text/javascript' : filename.endsWith('.css') ? 'text/css' : filename.endsWith('.webp') ? 'image/webp' : 'text/html' }); res.end(bytes);
+      res.writeHead(200, { 'Content-Type': filename.endsWith('.js') ? 'text/javascript' : filename.endsWith('.json') ? 'application/json' : filename.endsWith('.css') ? 'text/css' : filename.endsWith('.webp') ? 'image/webp' : 'text/html' }); res.end(bytes);
     } catch { res.writeHead(404); res.end(); }
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -624,6 +624,29 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     await click('[data-nav="lists"]');
     await until(() => evaluate('document.querySelectorAll("[data-list-item]").length === 2'));
     assert.match(await evaluate('document.querySelector("[data-list-item=milk]").closest("label").textContent'), /2 L Milk/);
+    const suggestions = await evaluate('(()=>{const input=document.querySelector("#list-add-form [name=name]");return {role:input.getAttribute("role"),names:[...document.querySelectorAll("#list-add-form .list-item-suggestion")].map(option=>option.textContent)}})()');
+    assert.equal(suggestions.role, 'combobox');
+    assert.ok(suggestions.names.includes('Milk'));
+    await fill('#list-add-form [name=name]', 'app');
+    assert.ok(await evaluate('[...document.querySelectorAll("#list-add-form .list-item-suggestion")].some(option=>option.textContent==="Apples")'));
+    await fill('#list-add-form [name=name]', 'mi');
+    const partial = await evaluate('(()=>[...document.querySelectorAll("#list-add-form .list-item-suggestion")].map(option=>option.textContent))()');
+    assert.ok(partial.length <= 8);
+    assert.ok(partial.some(name => name === 'Milk'));
+    assert.equal(new Set(partial.map(name => name.toLowerCase())).size, partial.length);
+
+    const itemsBeforeSelection = listItems.length;
+    await fill('#list-add-form [name=name]', 'pea');
+    assert.ok(await evaluate('[...document.querySelectorAll("#list-add-form .list-item-suggestion")].some(option=>option.textContent==="Peanut butter")'));
+    await evaluate('document.querySelector("#list-add-form [name=name]").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true,cancelable:true}))');
+    assert.ok(await evaluate('!!document.querySelector("#list-add-form [name=name]").getAttribute("aria-activedescendant")'));
+    await evaluate('document.querySelector("#list-add-form [name=name]").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}))');
+    assert.equal(await evaluate('document.querySelector("#list-add-form [name=name]").value'), 'Peanut butter');
+    assert.equal(listItems.length, itemsBeforeSelection, 'choosing a suggestion only fills the field');
+    await click('#list-add-form button[type="submit"]');
+    await until(() => listItems.some(item => item.name === 'Peanut butter'));
+    await until(() => evaluate('document.querySelectorAll("[data-list-item]").length === 3'));
+
     for (const width of [390, 760, 1024, 1440, 1920]) {
       await send('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: false });
       const bounds = await evaluate('(()=>{const nav=document.querySelector("#app>nav").getBoundingClientRect(),list=document.querySelector("#shared-list").getBoundingClientRect();return {overflow:document.documentElement.scrollWidth>innerWidth,navLeft:nav.left,navTop:nav.top,navWidth:nav.width,listLeft:list.left,listWidth:list.width,visible:getComputedStyle(document.querySelector("#shared-list")).display!=="none"};})()');
@@ -631,7 +654,7 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
       if (width > 760) { assert.equal(bounds.navLeft, 0); assert.equal(bounds.navTop, 0); assert.equal(bounds.navWidth, 88); assert.ok(bounds.listLeft >= 88); }
       else { assert.ok(bounds.navTop >= 930); assert.ok(bounds.listWidth <= width); }
       if ([390, 1440].includes(width)) await screenshot(`shared-lists-${width}`);
-      assert.ok(await evaluate('document.querySelector("#list-add-form button").getBoundingClientRect().height >= 44'));
+      assert.ok(await evaluate('document.querySelector("#list-add-form button[type=submit]").getBoundingClientRect().height >= 44'));
       if (width === 1440) {
         await click('#theme-toggle');
         await screenshot('shared-lists-dark');
@@ -641,12 +664,12 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     await evaluate('document.querySelector("#list-add-form [name=name]").focus()');
     assert.equal(await evaluate('document.querySelector("#kiosk-keyboard").hidden'), true);
     await fill('#list-add-form [name=name]', 'Eggs <img src=x>');
-    failListSave = true; await click('#list-add-form button');
+    failListSave = true; await click('#list-add-form button[type="submit"]');
     await until(() => evaluate('document.querySelector("#list-status").textContent.includes("Sample list save failure")'));
     assert.equal(await evaluate('document.querySelector("#list-status").dataset.state'), 'error');
     assert.equal(await evaluate('document.querySelector("#list-add-form [name=name]").value'), 'Eggs <img src=x>');
-    failListSave = false; await click('#list-add-form button');
-    await until(() => evaluate('document.querySelectorAll("[data-list-item]").length === 3'));
+    failListSave = false; await click('#list-add-form button[type="submit"]');
+    await until(() => evaluate('document.querySelectorAll("[data-list-item]").length === 4'));
     assert.equal(await evaluate('document.querySelector("#list-status").dataset.state'), 'ready');
     assert.equal(await evaluate('document.querySelectorAll("#list-items img").length'), 0);
     assert.equal(await evaluate('document.querySelector("#list-add-form [name=name]").value'), '');
@@ -978,11 +1001,20 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     assert.equal(await evaluate('!!document.querySelector("#google-calendar-integration")'), false);
     assert.equal(await evaluate('document.querySelectorAll("#list-items button").length'), 0);
     assert.equal(await evaluate('document.querySelector("#list-add-form").hidden'), false);
+    await evaluate('document.querySelector("#list-add-form [name=name]").focus()');
+    await until(() => evaluate('!document.querySelector("#kiosk-keyboard").hidden'));
+    await click('[data-kiosk-key="g"]'); await click('[data-kiosk-key="a"]'); await click('[data-kiosk-key="r"]');
+    await until(() => evaluate('[...document.querySelectorAll("#list-add-form .list-item-suggestion")].some(option=>option.textContent==="Garbage bags")'));
+    const itemsBeforeTouchSelection = listItems.length;
+    await evaluate('(()=>{const option=[...document.querySelectorAll("#list-add-form .list-item-suggestion")].find(button=>button.textContent==="Garbage bags");option.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true,cancelable:true,pointerType:"touch"}));option.click()})()');
+    assert.equal(await evaluate('document.querySelector("#list-add-form [name=name]").value'), 'Garbage bags');
+    assert.equal(await evaluate('document.querySelector("#kiosk-keyboard").hidden'), false, 'touch selection keeps the on-screen keyboard available');
+    assert.equal(listItems.length, itemsBeforeTouchSelection, 'touch selection does not add an item');
     await click('[data-list-item="bread"]');
     await until(() => listItems.find(item => item.id === 'bread').checked === false);
     await until(() => evaluate('!document.querySelector("#shared-list").hasAttribute("aria-busy")'));
-    await fill('#list-add-form [name=name]', 'Apples'); await click('#list-add-form button');
-    await until(() => listItems.some(item => item.name === 'Apples'));
+    await click('#list-add-form button[type="submit"]');
+    await until(() => listItems.some(item => item.name === 'Garbage bags'));
     assert.equal(await evaluate('document.querySelectorAll("#list-items button").length'), 0);
   });
   await t.test('paired-display keyboard supports typing, shift, symbols, deletion and other text fields', async () => {
@@ -1043,6 +1075,14 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     await until(() => extraItems.get('household').some(item => item.name === 'Batteries'));
     assert.equal(listItems.some(item => item.name === 'Batteries'), false);
     await until(() => evaluate('!document.querySelector("#shared-list").hasAttribute("aria-busy")'));
+    await fill('[data-list-add="household"] [name=name]', 'Garden twine');
+    await click('[data-list-add="household"] button');
+    await until(() => extraItems.get('household').some(item => item.name === 'Garden twine'));
+    await until(() => evaluate('!document.querySelector("#shared-list").hasAttribute("aria-busy")'));
+    await click('[data-list-tab="groceries"]');
+    await fill('[data-list-add="groceries"] [name=name]', 'garden');
+    assert.ok(await evaluate('[...document.querySelectorAll("[data-list-add=groceries] .list-item-suggestion")].some(option=>option.textContent==="Garden twine")'), 'suggestions include history from another enabled selected list');
+    await fill('[data-list-add="groceries"] [name=name]', '');
     for (const width of [390, 760, 1024, 1440, 1920]) {
       await send('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: false });
       assert.equal(await evaluate('document.documentElement.scrollWidth > innerWidth'), false, `Multiple list overflow at ${width}`);

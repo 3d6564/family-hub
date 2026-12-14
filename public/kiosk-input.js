@@ -32,7 +32,7 @@ export function createIdleReturn({ enabled, active, busy, onIdle, idleMs = 60000
   return { activity, update, dispose };
 }
 
-/** Provide a local keyboard for paired-display text inputs, never account/password fields. */
+/** Provide a local keyboard for paired-display text inputs and keep it open when choosing an inline suggestion. */
 export function createKioskInput({ enabled, active, busy, onIdle }) {
   const keyboard = document.createElement('section');
   keyboard.id = 'kiosk-keyboard'; keyboard.className = 'kiosk-keyboard'; keyboard.hidden = true;
@@ -112,6 +112,8 @@ export function createKioskInput({ enabled, active, busy, onIdle }) {
     if (target && document.activeElement !== target && !keyboard.contains(document.activeElement)) close();
   }));
   document.addEventListener('pointerdown', event => {
+    const suggestion = event.target instanceof Element && event.target.closest('[data-kiosk-suggestion]');
+    if (suggestion && target && eligible(target)) { idle.activity(); return; }
     if (!keyboard.contains(event.target) && !eligible(event.target)) close();
   });
   document.addEventListener('keydown', event => { if (event.key === 'Escape') close(); });

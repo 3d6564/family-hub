@@ -1,8 +1,77 @@
-const $ = selector => document.querySelector(selector);
+import itemCatalog from './list-item-catalog.json' with { type: 'json' };
 
-/** Build selected-list panels, draft-preserving add forms, and adult connection settings. */
+const $ = selector => document.querySelector(selector);
+const MAX_ITEM_SUGGESTIONS = 8;
+
+function buildItemSuggestionIndex(history) {
+  const unique = new Map();
+  const add = (value, source, aliases = []) => {
+    const name = typeof value === 'string' ? value.trim() : '';
+    const normalized = name.toLowerCase();
+    if (!normalized) return;
+    let item = unique.get(normalized);
+    if (!item) {
+      item = { name, normalized, source, searchTerms: new Set([normalized]) };
+      unique.set(normalized, item);
+    } else {
+      item.source = Math.min(item.source, source);
+    }
+    for (const alias of Array.isArray(aliases) ? aliases : []) {
+      const term = typeof alias === 'string' ? alias.trim().toLowerCase() : '';
+      if (term) item.searchTerms.add(term);
+    }
+  };
+  for (const name of Array.isArray(history) ? history : []) add(name, 0);
+  for (const item of itemCatalog.items) add(item.name, 1, item.aliases);
+  return [...unique.values()];
+}
+
+function getMatchRank(item, needle) {
+  if (!needle || item.normalized.startsWith(needle)) return 0;
+  for (const term of item.searchTerms) {
+    if (term !== item.normalized && term.startsWith(needle)) return 1;
+  }
+  if (item.normalized.includes(needle)) return 2;
+  for (const term of item.searchTerms) {
+    if (term.includes(needle)) return 3;
+  }
+  return -1;
+}
+
+function compareSuggestions(left, rightItem, rightRank) {
+  return left.rank - rightRank
+    || left.item.source - rightItem.source
+    || left.item.name.localeCompare(rightItem.name, undefined, { sensitivity: 'base' });
+}
+
+function matchItemSuggestions(query, index) {
+  const needle = typeof query === 'string' ? query.trim().toLowerCase() : '';
+  const matches = [];
+  for (const item of index) {
+    const rank = getMatchRank(item, needle);
+    if (needle && (item.normalized === needle || rank < 0)) continue;
+    let position = 0;
+    while (position < matches.length && compareSuggestions(matches[position], item, rank) <= 0) position++;
+    if (position >= MAX_ITEM_SUGGESTIONS) continue;
+    matches.splice(position, 0, { item, rank });
+    if (matches.length > MAX_ITEM_SUGGESTIONS) matches.pop();
+  }
+  return matches.map(({ item }) => item.name);
+}
+
+/** Return up to eight unique substring matches, ranking typed prefixes first.
+ *
+ * @param {string} query Text entered in a list's add-item field.
+ * @param {string[]} history Names from lists already available to this session.
+ * @returns {string[]} Unique matching names, with typed-prefix matches first.
+ */
+export function suggestListItemNames(query, history = []) {
+  return matchItemSuggestions(query, buildItemSuggestionIndex(history));
+}
+
+/** Build selected-list panels with local catalog/history autocomplete, draft-preserving forms, and adult connection settings. */
 export function createListsView({ api, settingsForms, getMe }) {
-  let busy = false, loading = false, refreshAgain = false, revision = 0, saved, activeId, nextPanel = 0;
+  let busy = false, loading = false, refreshAgain = false, revision = 0, saved, activeId, nextPanel = 0, itemSuggestionIndex = buildItemSuggestionIndex([]);
   const panels = new Map(), drafts = new Map(), wide = matchMedia('(min-width:1000px)');
   const adult = () => getMe()?.user?.role === 'adult';
   const status = (message, state = 'ready') => {
@@ -11,6 +80,46 @@ export function createListsView({ api, settingsForms, getMe }) {
     node.dataset.state = state;
   };
   const endpoint = listId => `/api/lists/anylist/${encodeURIComponent(listId)}/items`;
+
+  function closeSuggestions(panel) {
+    panel.activeSuggestion = -1;
+    panel.suggestions.hidden = true;
+    panel.input.setAttribute('aria-expanded', 'false');
+    panel.input.removeAttribute('aria-activedescendant');
+    panel.suggestions.querySelectorAll('[role="option"]').forEach(option => option.setAttribute('aria-selected', 'false'));
+  }
+
+  function updateSuggestions(panel, open = true) {
+    const names = matchItemSuggestions(panel.input.value, itemSuggestionIndex);
+    panel.activeSuggestion = -1;
+    panel.suggestions.replaceChildren(...names.map((name, index) => {
+      const option = document.createElement('div');
+      option.className = 'list-item-suggestion'; option.id = `${panel.suggestions.id}-option-${index}`;
+      option.dataset.kioskSuggestion = 'true'; option.setAttribute('role', 'option'); option.setAttribute('aria-selected', 'false');
+      option.textContent = name;
+      option.onpointerdown = event => event.preventDefault();
+      option.onclick = () => {
+        panel.input.value = name;
+        drafts.set(panel.input.dataset.listDraft, name);
+        closeSuggestions(panel);
+        panel.input.focus({ preventScroll: true });
+      };
+      return option;
+    }));
+    panel.suggestions.hidden = !open || !names.length;
+    panel.input.setAttribute('aria-expanded', String(!panel.suggestions.hidden));
+    panel.input.removeAttribute('aria-activedescendant');
+  }
+
+  function setActiveSuggestion(panel, index) {
+    const options = [...panel.suggestions.querySelectorAll('[role="option"]')];
+    if (!options.length) return;
+    panel.activeSuggestion = (index + options.length) % options.length;
+    options.forEach((option, optionIndex) => option.setAttribute('aria-selected', String(optionIndex === panel.activeSuggestion)));
+    const active = options[panel.activeSuggestion];
+    panel.input.setAttribute('aria-activedescendant', active.id);
+    active.scrollIntoView({ block: 'nearest' });
+  }
 
   function layout() {
     const entries = [...panels.values()], tabbed = entries.length > 1 && (!wide.matches || entries.length > 3);
@@ -32,15 +141,44 @@ export function createListsView({ api, settingsForms, getMe }) {
     const heading = document.createElement('h3'); heading.id = `shared-list-heading-${index}`;
     const connection = document.createElement('p'); connection.className = 'connection-status'; connection.setAttribute('role', 'status');
     const form = document.createElement('form'); form.className = 'list-add-form'; form.dataset.listAdd = list.id;
+    const field = document.createElement('div'); field.className = 'list-add-field';
     const label = document.createElement('label'); label.append('New item');
     const input = document.createElement('input'); input.name = 'name'; input.maxLength = 500; input.autocomplete = 'off'; input.required = true; input.dataset.listDraft = list.id;
-    input.value = drafts.get(list.id) || ''; input.oninput = () => drafts.set(list.id, input.value);
-    label.append(input); const add = document.createElement('button'); add.textContent = 'Add item'; form.append(label, add);
+    input.value = drafts.get(list.id) || '';
+    const suggestions = document.createElement('div'); suggestions.id = `list-item-suggestions-${index}`;
+    suggestions.className = 'list-item-suggestions'; suggestions.setAttribute('role', 'listbox');
+    suggestions.setAttribute('aria-label', `Suggestions for ${list.name}`); suggestions.hidden = true;
+    input.setAttribute('role', 'combobox'); input.setAttribute('aria-autocomplete', 'list');
+    input.setAttribute('aria-controls', suggestions.id); input.setAttribute('aria-expanded', 'false');
+    label.append(input); field.append(label, suggestions);
+    const add = document.createElement('button'); add.type = 'submit'; add.textContent = 'Add item'; form.append(field, add);
+    const panel = { root, heading, connection, form, input, items: null, tab: null, suggestions, activeSuggestion: -1 };
+    input.oninput = () => { drafts.set(list.id, input.value); updateSuggestions(panel); };
+    input.onfocus = () => updateSuggestions(panel);
+    input.onblur = () => closeSuggestions(panel);
+    input.onkeydown = event => {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        if (suggestions.hidden) updateSuggestions(panel);
+        const count = suggestions.querySelectorAll('[role="option"]').length;
+        if (!suggestions.hidden && count) {
+          event.preventDefault();
+          const next = panel.activeSuggestion < 0
+            ? event.key === 'ArrowDown' ? 0 : count - 1
+            : panel.activeSuggestion + (event.key === 'ArrowDown' ? 1 : -1);
+          setActiveSuggestion(panel, next);
+        }
+      } else if (event.key === 'Enter' && panel.activeSuggestion >= 0) {
+        event.preventDefault();
+        suggestions.querySelectorAll('[role="option"]')[panel.activeSuggestion]?.click();
+      } else if (event.key === 'Escape' && !suggestions.hidden) {
+        event.preventDefault(); closeSuggestions(panel);
+      } else if (event.key === 'Tab') closeSuggestions(panel);
+    };
     form.onsubmit = event => {
-      event.preventDefault(); const name = input.value;
+      event.preventDefault(); closeSuggestions(panel); const name = input.value;
       action(async () => { const data = await api(endpoint(list.id), { method: 'POST', body: JSON.stringify({ name }) }); drafts.delete(list.id); input.value = ''; return data; }, input);
     };
-    const items = document.createElement('div'); items.className = 'list-items';
+    const items = document.createElement('div'); items.className = 'list-items'; panel.items = items;
     if (!panels.size) { form.id = 'list-add-form'; items.id = 'list-items'; }
     root.append(heading, connection, form, items);
     const tab = document.createElement('button'); tab.type = 'button'; tab.dataset.listTab = list.id; tab.id = `shared-list-tab-${index}`; tab.setAttribute('role', 'tab'); tab.setAttribute('aria-controls', root.id);
@@ -51,13 +189,16 @@ export function createListsView({ api, settingsForms, getMe }) {
       activeId = event.key === 'Home' ? ids[0] : event.key === 'End' ? ids.at(-1) : ids[(position + (event.key === 'ArrowRight' ? 1 : -1) + ids.length) % ids.length];
       layout(); panels.get(activeId).tab.focus();
     };
-    return { root, heading, connection, form, input, items, tab };
+    panel.tab = tab;
+    updateSuggestions(panel, false);
+    return panel;
   }
 
   function render(data) {
     saved = data;
     const focused = document.activeElement, focusList = focused?.closest('[data-list-id]')?.dataset.listId, focusItem = focused?.dataset.listItem;
     const lists = data.enabled ? data.lists : [];
+    itemSuggestionIndex = buildItemSuggestionIndex(lists.flatMap(list => Array.isArray(list.items) ? list.items.map(item => item?.name) : []));
     $('#list-name').textContent = lists.length === 1 ? lists[0].name : 'Lists';
     status(!lists.length ? 'No shared lists are enabled. An adult can connect AnyList in Settings → Connections.' : 'Changes are shared with AnyList.', lists.length ? 'ready' : 'empty');
     for (const [id, panel] of panels) if (!lists.some(list => list.id === id)) {
@@ -67,6 +208,7 @@ export function createListsView({ api, settingsForms, getMe }) {
       let panel = panels.get(list.id);
       if (!panel) { panel = createPanel(list); panels.set(list.id, panel); }
       panel.heading.textContent = list.name; panel.tab.textContent = list.name;
+      updateSuggestions(panel, document.activeElement === panel.input);
       panel.connection.textContent = list.stale ? 'Showing saved items. This list has not refreshed. Ask an adult to check the connection.' : list.lastSuccessAt ? `Updated ${new Date(list.lastSuccessAt).toLocaleString()}` : 'Waiting for an update.';
       panel.connection.dataset.state = list.stale ? 'stale' : list.lastSuccessAt ? 'ready' : 'pending';
       panel.items.replaceChildren();
