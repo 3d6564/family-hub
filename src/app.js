@@ -5,10 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { restoreDatabase, writeBackup } from './backup.js';
-import { approveDisplayPairing, authenticate, claimDisplayPairing, clearUserSessionCookie, createDisplayPairing, createPairingCode, createSession, csrf, DEVICE_COOKIE, digest, hashPassword, parseCookies, requireAdult, requireUser, setSessionCookie, USER_COOKIE, verifyPassword } from './auth.js';
+import { approveDisplayPairing, authenticate, claimDisplayPairing, clearUserSessionCookie, createDisplayPairing, createPairingCode, createSession, csrf, DEVICE_COOKIE, digest, hashPassword, hashRewardPin, parseCookies, requireAdult, requireUser, setSessionCookie, USER_COOKIE, verifyPassword } from './auth.js';
 import { chorePeriod, isChoreDue, localDate, parseDays } from './domain.js';
 import { fetchFeedEvents, validateFeedUrl } from './ical.js';
-import { adjustTokenBalance, reverseTokenTransaction, ensureTokenLedger, postChoreEarning, reverseChoreEarning, tokenLedger, tokenStatus, TokenError, withdrawTokens } from './tokens.js';
+import { adjustTokenBalance, recordRewardAward, reverseTokenTransaction, rewardPinActor, ensureTokenLedger, postChoreEarning, reverseChoreEarning, tokenLedger, tokenStatus, TokenError, withdrawTokens } from './tokens.js';
 import { releaseInfo } from './release.js';
 import { createUpdateChecker } from './updates.js';
 import { currentForecast, fetchWeather, weatherProviderIds, weatherRefreshMinutes } from './weather.js';
@@ -329,6 +329,19 @@ export function createApp(db, dependencies = {}) {
     })();
     res.json({ ok: true });
   }));
+  app.post('/api/account/reward-pin', requireAdult, asyncRoute(async (req, res) => {
+    const user = db.prepare('SELECT password_hash FROM users WHERE id=?').get(req.auth.user_id);
+    if (!user || !await verifyPassword(req.body.currentPassword, user.password_hash)) return res.status(400).json({ error: 'Current password is incorrect.' });
+    if (typeof req.body.pin !== 'string' || !/^\d{6}$/.test(req.body.pin)) return res.status(400).json({ error: 'Reward PIN must be exactly 6 digits.' });
+    db.prepare('UPDATE users SET pin_hash=? WHERE id=?').run(await hashRewardPin(req.body.pin), req.auth.user_id);
+    res.json({ ok: true });
+  }));
+  app.post('/api/account/reward-pin/remove', requireAdult, asyncRoute(async (req, res) => {
+    const user = db.prepare('SELECT password_hash FROM users WHERE id=?').get(req.auth.user_id);
+    if (!user || !await verifyPassword(req.body.currentPassword, user.password_hash)) return res.status(400).json({ error: 'Current password is incorrect.' });
+    db.prepare('UPDATE users SET pin_hash=NULL WHERE id=?').run(req.auth.user_id);
+    res.json({ ok: true });
+  }));
   app.post('/api/pairing-codes', requireAdult, (req, res) => {
     const code = createPairingCode(db, req.auth.household_id);
     res.status(201).json({ code, expiresInMinutes: 10 });
@@ -641,6 +654,24 @@ export function createApp(db, dependencies = {}) {
       }
     });
   }
+  app.post('/api/tokens/awards', asyncRoute(async (req, res) => {
+    try {
+      const description = text(req.body.description, 120);
+      if (!description) return res.status(400).json({ error: 'Describe the chore in 1 to 120 characters.' });
+      const quarters = rewardQuarters(req.body.rewardAmount);
+      if (quarters === null || quarters < 1 || quarters > 40000) return res.status(400).json({ error: 'Enter an amount in $0.25 increments, from $0.25 to $10,000.' });
+      let actorId;
+      if (req.auth.kind === 'user' && req.auth.role === 'adult') actorId = req.auth.user_id;
+      else if (req.auth.kind === 'device') actorId = (await rewardPinActor(db, { householdId: req.auth.household_id, pin: req.body.pin })).id;
+      else return res.status(403).json({ error: 'Only an adult can record a reward.' });
+      const result = recordRewardAward(db, { householdId: req.auth.household_id, actorId, userId: Number(req.body.userId), quarters, description, requestId: req.body.requestId });
+      emit(req.auth.household_id, 'tasks');
+      res.json(result);
+    } catch (error) {
+      if (error instanceof TokenError) return res.status(error.status).json({ error: error.message });
+      throw error;
+    }
+  }));
   app.get('/api/chores/history', requireAdult, (req, res) => {
     res.json(db.prepare(`SELECT c.period_key,c.completed_at,h.title,COALESCE(u.name,earner.name) assignee_name FROM chore_completions c JOIN chores h ON h.id=c.chore_id LEFT JOIN users u ON u.id=h.assignee_id LEFT JOIN token_earnings te ON te.chore_id=h.id AND te.period_key=c.period_key AND te.reversed_at IS NULL LEFT JOIN users earner ON earner.id=te.user_id WHERE h.household_id=? ORDER BY c.completed_at DESC LIMIT 2000`).all(req.auth.household_id));
   });

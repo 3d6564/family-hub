@@ -1202,6 +1202,93 @@ test('adults can adjust and reverse token transactions without changing earned t
   assert.equal((await fetch(`${base}/api/tokens/reversals`, { method: 'POST', headers: otherHeaders, body: JSON.stringify({ userId: child, transactionType: 'withdrawal', transactionId: withdrawal.id, reason: 'Wrong household', requestId: 'other-reverse' }) })).status, 404);
 });
 
+test('adults record one-off rewards and paired displays need the matching adult PIN (issue #62)', async (t) => {
+  const previous = process.env.APP_ORIGIN; process.env.APP_ORIGIN = 'http://127.0.0.1';
+  t.after(() => previous === undefined ? delete process.env.APP_ORIGIN : process.env.APP_ORIGIN = previous);
+  const db = database(), home = household(db, 'Home'), other = household(db, 'Other');
+  const child = Number(db.prepare("INSERT INTO users(household_id,email,name,password_hash,role) VALUES (?,?,?,?,'child')").run(home, 'award-child@example.test', 'Sample child', 'unused').lastInsertRowid);
+  const passwordHash = await hashPassword('a secure password');
+  const adult = Number(db.prepare("INSERT INTO users(household_id,email,name,password_hash,role) VALUES (?,?,?,?,'adult')").run(home, 'award-adult@example.test', 'Award Adult', passwordHash).lastInsertRowid);
+  const adultTwo = Number(db.prepare("INSERT INTO users(household_id,email,name,password_hash,role) VALUES (?,?,?,?,'adult')").run(home, 'award-adult2@example.test', 'Second Adult', passwordHash).lastInsertRowid);
+  const otherAdult = Number(db.prepare("INSERT INTO users(household_id,email,name,password_hash,role) VALUES (?,?,?,?,'adult')").run(other, 'award-other@example.test', 'Other Adult', 'unused').lastInsertRowid);
+  const server = createApp(db).listen(0); t.after(() => { server.close(); db.close(); });
+  await new Promise(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headersFor = (token, kind = 'user') => ({ cookie: `family_${kind}_session=${token}`, origin: 'http://127.0.0.1', 'x-csrf-token': '1', 'content-type': 'application/json' });
+  const adultHeaders = headersFor(createSession(db, { householdId: home, userId: adult }));
+  const adultTwoHeaders = headersFor(createSession(db, { householdId: home, userId: adultTwo }));
+  const childHeaders = headersFor(createSession(db, { householdId: home, userId: child }));
+  const deviceHeaders = headersFor(createSession(db, { householdId: home, kind: 'device', deviceName: 'Wall' }), 'device');
+  const otherHeaders = headersFor(createSession(db, { householdId: other, userId: otherAdult }));
+  const award = (headers, body) => fetch(`${base}/api/tokens/awards`, { method: 'POST', headers, body: JSON.stringify(body) });
+
+  // Reward PIN management requires an adult session and the current password.
+  assert.equal((await fetch(`${base}/api/account/reward-pin`, { method: 'POST', headers: childHeaders, body: JSON.stringify({ currentPassword: 'a secure password', pin: '246810' }) })).status, 403);
+  assert.equal((await fetch(`${base}/api/account/reward-pin`, { method: 'POST', headers: adultHeaders, body: JSON.stringify({ currentPassword: 'wrong password', pin: '246810' }) })).status, 400);
+  assert.equal((await fetch(`${base}/api/account/reward-pin`, { method: 'POST', headers: adultHeaders, body: JSON.stringify({ currentPassword: 'a secure password', pin: '12345' }) })).status, 400);
+  assert.equal((await fetch(`${base}/api/account/reward-pin`, { method: 'POST', headers: adultHeaders, body: JSON.stringify({ currentPassword: 'a secure password', pin: '246810' }) })).status, 200);
+  assert.equal((await fetch(`${base}/api/account/reward-pin`, { method: 'POST', headers: adultTwoHeaders, body: JSON.stringify({ currentPassword: 'a secure password', pin: '135790' }) })).status, 200);
+
+  // An adult award records the exact amount without changing the earned total or creating a chore.
+  const created = await (await award(adultHeaders, { userId: child, description: 'Cleaned the garage', rewardAmount: '2.50', requestId: 'award-garage-1' })).json();
+  assert.equal(created.person.availableQuarters, 10);
+  assert.equal(created.person.totalQuarters, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) count FROM chores WHERE household_id=?').get(home).count, 0);
+  const replay = await (await award(adultHeaders, { userId: child, description: 'Cleaned the garage', rewardAmount: '2.50', requestId: 'award-garage-1' })).json();
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.person.availableQuarters, 10);
+  assert.equal((await award(adultHeaders, { userId: child, description: 'Cleaned the garage', rewardAmount: '3.00', requestId: 'award-garage-1' })).status, 409);
+
+  // Amounts that are not exact $0.25 multiples are rejected, never rounded.
+  for (const [index, rewardAmount] of ['0.10', 0, -1, 'abc', 10000.25, '1.005'].entries()) {
+    assert.equal((await award(adultHeaders, { userId: child, description: 'Bad amount', rewardAmount, requestId: `award-bad-${index}` })).status, 400, `amount ${rewardAmount}`);
+  }
+  assert.equal((await award(adultHeaders, { userId: child, description: '', rewardAmount: '1.00', requestId: 'award-nodesc' })).status, 400);
+  assert.equal((await award(adultHeaders, { userId: child, description: 'x'.repeat(121), rewardAmount: '1.00', requestId: 'award-long' })).status, 400);
+
+  // Child, device-without-PIN, unauthenticated, and cross-household attempts cannot issue awards.
+  assert.equal((await award(childHeaders, { userId: child, description: 'Nope', rewardAmount: '1.00', requestId: 'award-child-1', pin: '246810' })).status, 403);
+  assert.equal((await award(deviceHeaders, { userId: child, description: 'Nope', rewardAmount: '1.00', requestId: 'award-device-nopin' })).status, 400);
+  assert.equal((await fetch(`${base}/api/tokens/awards`, { method: 'POST', headers: { origin: 'http://127.0.0.1', 'x-csrf-token': '1', 'content-type': 'application/json' }, body: JSON.stringify({ userId: child, description: 'Nope', rewardAmount: '1.00', requestId: 'award-anon-1' }) })).status, 401);
+  assert.equal((await award(otherHeaders, { userId: child, description: 'Wrong home', rewardAmount: '1.00', requestId: 'award-other-1' })).status, 404);
+
+  // A paired display with the second adult's PIN records an award attributed to that adult.
+  for (const attempt of [1, 2]) assert.equal((await award(deviceHeaders, { userId: child, description: 'Wrong PIN', rewardAmount: '1.00', requestId: `award-wrongpin-${attempt}`, pin: '000000' })).status, 403);
+  const displayAward = await (await award(deviceHeaders, { userId: child, description: 'Washed the car', rewardAmount: '1.00', requestId: 'award-car-1', pin: '135790' })).json();
+  assert.equal(displayAward.person.availableQuarters, 14);
+  let ledger = await (await fetch(`${base}/api/tokens/ledger?userId=${child}`, { headers: adultHeaders })).json();
+  const carAward = ledger.lines.find(line => line.description === 'Washed the car');
+  assert.equal(carAward.amount, '$1.00');
+  assert.equal(carAward.actorName, 'Second Adult');
+  const garageAward = ledger.lines.find(line => line.description === 'Cleaned the garage');
+  assert.equal(garageAward.amount, '$2.50');
+  assert.equal(ledger.lines.some(line => line.reason), false);
+
+  // Five wrong PIN attempts lock display awards; adult sessions still work and expiry unlocks.
+  for (let attempt = 1; attempt <= 4; attempt++) assert.equal((await award(deviceHeaders, { userId: child, description: 'Locked out', rewardAmount: '1.00', requestId: `award-lock-${attempt}`, pin: '999999' })).status, 403);
+  assert.equal((await award(deviceHeaders, { userId: child, description: 'Locked out', rewardAmount: '1.00', requestId: 'award-lock-5', pin: '999999' })).status, 429);
+  assert.equal((await award(deviceHeaders, { userId: child, description: 'Locked out', rewardAmount: '1.00', requestId: 'award-locked-pin', pin: '246810' })).status, 429);
+  const duringLock = await (await award(adultHeaders, { userId: child, description: 'Still works', rewardAmount: '0.25', requestId: 'award-during-lock' })).json();
+  assert.equal(duringLock.person.availableQuarters, 15);
+  db.prepare('UPDATE households SET pin_locked_until=? WHERE id=?').run('2000-01-01T00:00:00.000Z', home);
+  assert.equal((await award(deviceHeaders, { userId: child, description: 'Unlocked again', rewardAmount: '0.25', requestId: 'award-unlocked-1', pin: '246810' })).status, 200);
+
+  // An adult corrects a mistaken award through the existing reversal path; the original line remains.
+  ledger = await (await fetch(`${base}/api/tokens/ledger?userId=${child}`, { headers: adultHeaders })).json();
+  const correction = await (await fetch(`${base}/api/tokens/reversals`, { method: 'POST', headers: adultHeaders, body: JSON.stringify({ userId: child, transactionType: 'adjustment', transactionId: garageAward.id, reason: 'Recorded the wrong amount', requestId: 'award-correct-1' }) })).json();
+  assert.equal(correction.person.availableQuarters, 6);
+  assert.equal((await fetch(`${base}/api/tokens/reversals`, { method: 'POST', headers: deviceHeaders, body: JSON.stringify({ userId: child, transactionType: 'adjustment', transactionId: carAward.id, reason: 'Display correction', requestId: 'award-correct-device' }) })).status, 403);
+  assert.equal((await fetch(`${base}/api/tokens/reversals`, { method: 'POST', headers: adultHeaders, body: JSON.stringify({ userId: child, transactionType: 'adjustment', transactionId: garageAward.id, reason: 'Again', requestId: 'award-correct-2' }) })).status, 409);
+  const after = await (await fetch(`${base}/api/tokens/ledger?userId=${child}`, { headers: adultHeaders })).json();
+  assert.equal(after.lines.find(line => line.id === garageAward.id).reversed, true);
+  assert.equal(after.lines.some(line => line.type === 'reversal' && line.amount === '-$2.50'), true);
+
+  // Removing a PIN stops that adult's display PIN from authorizing awards.
+  assert.equal((await fetch(`${base}/api/account/reward-pin/remove`, { method: 'POST', headers: adultTwoHeaders, body: JSON.stringify({ currentPassword: 'wrong password' }) })).status, 400);
+  assert.equal((await fetch(`${base}/api/account/reward-pin/remove`, { method: 'POST', headers: adultTwoHeaders, body: JSON.stringify({ currentPassword: 'a secure password' }) })).status, 200);
+  assert.equal((await award(deviceHeaders, { userId: child, description: 'Old PIN', rewardAmount: '1.00', requestId: 'award-oldpin-1', pin: '135790' })).status, 403);
+});
+
 test('an empty hub can be restored or started before sign-in', async (t) => {
   const previous = process.env.APP_ORIGIN; process.env.APP_ORIGIN = 'http://127.0.0.1';
   t.after(() => previous === undefined ? delete process.env.APP_ORIGIN : process.env.APP_ORIGIN = previous);

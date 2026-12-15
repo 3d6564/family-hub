@@ -5,12 +5,22 @@ const scrypt = promisify(crypto.scrypt);
 export const USER_COOKIE = 'family_user_session';
 export const DEVICE_COOKIE = 'family_device_session';
 
+async function scryptHash(value) {
+  const salt = crypto.randomBytes(16);
+  const derived = await scrypt(value, salt, 64, { N: 16384, r: 8, p: 1 });
+  return `scrypt$16384$8$1$${salt.toString('base64')}$${derived.toString('base64')}`;
+}
+
 export async function hashPassword(password, { allowTemporaryPassword = false } = {}) {
   const minimumLength = allowTemporaryPassword ? 8 : 12;
   if (typeof password !== 'string' || password.length < minimumLength) throw new Error(`Password must be at least ${minimumLength} characters.`);
-  const salt = crypto.randomBytes(16);
-  const derived = await scrypt(password, salt, 64, { N: 16384, r: 8, p: 1 });
-  return `scrypt$16384$8$1$${salt.toString('base64')}$${derived.toString('base64')}`;
+  return scryptHash(password);
+}
+
+/** Hash a 6-digit display reward PIN with the same scrypt format as passwords. */
+export async function hashRewardPin(pin) {
+  if (typeof pin !== 'string' || !/^\d{6}$/.test(pin)) throw new Error('Reward PIN must be exactly 6 digits.');
+  return scryptHash(pin);
 }
 
 export async function verifyPassword(password, stored) {

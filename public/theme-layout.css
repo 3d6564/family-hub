@@ -188,6 +188,14 @@ body[data-view="calendar"] .token-board:not([hidden]){position:fixed;right:16px;
 .token-coin.copper{background:#b87333;color:#1a1008}
 .token-coin.silver{background:#d5d8dc;color:#1c1f22}
 .token-coin.gold{background:#e0b33a;color:#2a2108}
+.reward-award-review{border:1px solid var(--line);border-radius:10px;padding:12px;background:var(--bg)}
+.reward-award-summary{margin:0 0 10px;font-weight:650}
+.reward-pin-pad{margin:0 0 12px}
+.reward-pin-dots{margin:0 0 8px;font-size:1.2rem;letter-spacing:.35em;color:var(--accent);text-align:center}
+.reward-pin-keys{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;max-width:280px;margin:0 auto}
+.reward-pin-keys button{min-height:52px;font-size:1.15rem;font-weight:700}
+.reward-award-actions{display:flex;gap:8px}
+.reward-award-actions button{flex:1}
 .atm-selection{min-height:1.4em;margin:12px 0;color:var(--muted)}
 .tokens-view #token-clear{color:var(--ink);background:var(--control)}
 .atm-actions{display:flex;gap:8px}
