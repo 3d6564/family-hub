@@ -1228,6 +1228,7 @@ test('adults record one-off rewards and paired displays need the matching adult 
   assert.equal((await fetch(`${base}/api/account/reward-pin`, { method: 'POST', headers: adultHeaders, body: JSON.stringify({ currentPassword: 'a secure password', pin: '12345' }) })).status, 400);
   assert.equal((await fetch(`${base}/api/account/reward-pin`, { method: 'POST', headers: adultHeaders, body: JSON.stringify({ currentPassword: 'a secure password', pin: '246810' }) })).status, 200);
   assert.equal((await fetch(`${base}/api/account/reward-pin`, { method: 'POST', headers: adultTwoHeaders, body: JSON.stringify({ currentPassword: 'a secure password', pin: '135790' }) })).status, 200);
+  assert.equal((await fetch(`${base}/api/account/reward-pin`, { method: 'POST', headers: adultTwoHeaders, body: JSON.stringify({ currentPassword: 'a secure password', pin: '246810' }) })).status, 409);
 
   // An adult award records the exact amount without changing the earned total or creating a chore.
   const created = await (await award(adultHeaders, { userId: child, description: 'Cleaned the garage', rewardAmount: '2.50', requestId: 'award-garage-1' })).json();
@@ -1240,7 +1241,7 @@ test('adults record one-off rewards and paired displays need the matching adult 
   assert.equal((await award(adultHeaders, { userId: child, description: 'Cleaned the garage', rewardAmount: '3.00', requestId: 'award-garage-1' })).status, 409);
 
   // Amounts that are not exact $0.25 multiples are rejected, never rounded.
-  for (const [index, rewardAmount] of ['0.10', 0, -1, 'abc', 10000.25, '1.005'].entries()) {
+  for (const [index, rewardAmount] of ['0.10', 0, -1, 'abc', 10000.25, '1.005', '1.25000000000000001', '2.5000000001', 2.5].entries()) {
     assert.equal((await award(adultHeaders, { userId: child, description: 'Bad amount', rewardAmount, requestId: `award-bad-${index}` })).status, 400, `amount ${rewardAmount}`);
   }
   assert.equal((await award(adultHeaders, { userId: child, description: '', rewardAmount: '1.00', requestId: 'award-nodesc' })).status, 400);
@@ -1283,10 +1284,34 @@ test('adults record one-off rewards and paired displays need the matching adult 
   assert.equal(after.lines.find(line => line.id === garageAward.id).reversed, true);
   assert.equal(after.lines.some(line => line.type === 'reversal' && line.amount === '-$2.50'), true);
 
-  // Removing a PIN stops that adult's display PIN from authorizing awards.
+  // Ordinary adjustments keep their reason adult-only; awards show their description to everyone.
+  await (await fetch(`${base}/api/tokens/adjustments`, { method: 'POST', headers: adultHeaders, body: JSON.stringify({ userId: child, quarters: 1, reason: 'Adult correction note', requestId: 'ordinary-adjust-1' }) })).json();
+  const adultLedgerAfter = await (await fetch(`${base}/api/tokens/ledger?userId=${child}`, { headers: adultHeaders })).json();
+  const ordinary = adultLedgerAfter.lines.find(line => line.description === 'Adult balance adjustment');
+  assert.ok(ordinary);
+  assert.equal(ordinary.reason, 'Adult correction note');
+  const displayLedgerAfter = await (await fetch(`${base}/api/tokens/ledger?userId=${child}`, { headers: deviceHeaders })).json();
+  assert.equal(displayLedgerAfter.lines.find(line => line.id === ordinary.id).description, 'Adult balance adjustment');
+  assert.equal(displayLedgerAfter.lines.find(line => line.id === ordinary.id).reason, undefined);
+  assert.equal(displayLedgerAfter.lines.find(line => line.id === garageAward.id).description, 'Cleaned the garage');
+
+  // Concurrent wrong PIN attempts are serialized: four failures, then lockout rejections.
+  const concurrent = await Promise.all(Array.from({ length: 8 }, (_, index) => award(deviceHeaders, { userId: child, description: 'Concurrent wrong PIN', rewardAmount: '1.00', requestId: `award-concurrent-${index}`, pin: '999999' })));
+  assert.deepEqual(concurrent.map(response => response.status).sort((a, b) => a - b), [403, 403, 403, 403, 429, 429, 429, 429]);
+  assert.equal((await award(deviceHeaders, { userId: child, description: 'Still locked', rewardAmount: '1.00', requestId: 'award-concurrent-locked', pin: '246810' })).status, 429);
+
+  // Two adults cannot claim the same PIN, including when they set it concurrently.
+  const setPin = (headers, pin) => fetch(`${base}/api/account/reward-pin`, { method: 'POST', headers, body: JSON.stringify({ currentPassword: 'a secure password', pin }) });
+  const removePin = (headers) => fetch(`${base}/api/account/reward-pin/remove`, { method: 'POST', headers, body: JSON.stringify({ currentPassword: 'a secure password' }) });
   assert.equal((await fetch(`${base}/api/account/reward-pin/remove`, { method: 'POST', headers: adultTwoHeaders, body: JSON.stringify({ currentPassword: 'wrong password' }) })).status, 400);
-  assert.equal((await fetch(`${base}/api/account/reward-pin/remove`, { method: 'POST', headers: adultTwoHeaders, body: JSON.stringify({ currentPassword: 'a secure password' }) })).status, 200);
-  assert.equal((await award(deviceHeaders, { userId: child, description: 'Old PIN', rewardAmount: '1.00', requestId: 'award-oldpin-1', pin: '135790' })).status, 403);
+  assert.equal((await removePin(adultHeaders)).status, 200);
+  assert.equal((await removePin(adultTwoHeaders)).status, 200);
+  const race = await Promise.all([setPin(adultHeaders, '654321'), setPin(adultTwoHeaders, '654321')]);
+  assert.deepEqual(race.map(response => response.status).sort((a, b) => a - b), [200, 409]);
+  assert.equal((await removePin(adultHeaders)).status, 200);
+  assert.equal((await removePin(adultTwoHeaders)).status, 200);
+  db.prepare('UPDATE households SET pin_locked_until=NULL,pin_failed_attempts=0 WHERE id=?').run(home);
+  assert.equal((await award(deviceHeaders, { userId: child, description: 'Old PIN', rewardAmount: '1.00', requestId: 'award-oldpin-1', pin: '654321' })).status, 403);
 });
 
 test('an empty hub can be restored or started before sign-in', async (t) => {
