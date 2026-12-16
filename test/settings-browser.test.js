@@ -39,6 +39,7 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
   let layoutDisplayConnected = false;
   const emitEvent = name => { for (const stream of eventStreams) stream.write(`event: ${name}\ndata: {}\n\n`); };
   let anylist = { keyReady: true, connected: false, enabled: false, listId: '', listIds: [], lists: [], state: 'unconfigured', lastSuccessAt: null };
+  let awards = [];
   let listItems = [{ id: 'milk', name: 'Milk', notes: '', quantity: '2', quantityUnit: 'L', checked: false }, { id: 'bread', name: 'Bread', notes: '', quantity: '', checked: true }];
   const resources = [{ id: 'groceries', name: 'Sample groceries' }, { id: 'household', name: 'Sample household' }, { id: 'pharmacy', name: 'Pharmacy' }, { id: 'tools', name: 'Tools' }];
   const extraItems = new Map(resources.slice(1).map(list => [list.id, []]));
@@ -165,6 +166,16 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     if (route === '/api/household/restore') { restores += 1; return json({ ok: true }); }
     if (route === '/api/household/theme' && req.method === 'PUT') { household.theme = body.theme; return json(body); }
     if (route.startsWith('/api/household/')) return json(body);
+    if (route==='/api/tokens/awards' && req.method==='POST'){
+      if(displayMode && body.pin!=='246810') return json({ error: 'PIN is incorrect.' }, 403);
+      const amount=Number(body.rewardAmount);
+      if(!Number.isFinite(amount)||amount<=0||Math.abs(amount*4-Math.round(amount*4))>1e-9) return json({ error: 'Enter an amount in $0.25 increments, from $0.25 to $10,000.' }, 400);
+      if(awards.some(entry=>entry.requestId===body.requestId)) return json({ replayed: true });
+      awards.push({ userId: body.userId, description: body.description, rewardAmount: body.rewardAmount, requestId: body.requestId, pin: body.pin || null });
+      return json({ ok: true });
+    }
+    if (route==='/api/account/reward-pin' && req.method==='POST') return json({ ok: true });
+    if (route==='/api/account/reward-pin/remove' && req.method==='POST') return json({ ok: true });
     if (route.startsWith('/api/')) return json([]);
     if (url.searchParams.has('layoutEditor')) {
       editablePreviewRequests += 1;
@@ -731,6 +742,27 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     failTaskToggle = false;
   });
 
+  await t.test('an adult records a one-off reward after review without creating a chore', async () => {
+    tokenPeople = [{ id: 2, name: 'Sample child', total: '$0.00', available: '$0.00', availableQuarters: 0, totalQuarters: 0 }];
+    await evaluate('document.querySelector("#reward-award-form [name=childId]").focus()');
+    await until(() => evaluate('document.querySelectorAll("#reward-award-form [name=childId] option").length > 1'));
+    assert.equal(await evaluate('document.querySelector("#reward-award-form").hidden'), false);
+    await evaluate('document.querySelector("#reward-award-form [name=childId]").value="2"');
+    await fill('#reward-award-form [name=description]', 'Cleaned the garage');
+    await fill('#reward-award-form [name=rewardAmount]', '1.10');
+    await evaluate('document.querySelector("#reward-award-form").requestSubmit()');
+    await until(() => evaluate('document.querySelector("#reward-award-form .form-status").textContent.includes("$0.25 increments")'));
+    assert.equal(awards.length, 0);
+    await fill('#reward-award-form [name=rewardAmount]', '2.50');
+    await evaluate('document.querySelector("#reward-award-form").requestSubmit()');
+    await until(() => evaluate('!document.querySelector("#reward-award-form .reward-award-review").hidden'));
+    assert.match(await evaluate('document.querySelector("#reward-award-form .reward-award-summary").textContent'), /Sample child \$2\.50/);
+    await click('#reward-award-confirm');
+    await until(() => awards.length === 1);
+    assert.deepEqual({ userId: awards[0].userId, description: awards[0].description, rewardAmount: awards[0].rewardAmount, pin: awards[0].pin }, { userId: 2, description: 'Cleaned the garage', rewardAmount: '2.50', pin: null });
+    await until(() => evaluate('document.querySelector("#reward-award-form .form-status").textContent.includes("Recorded $2.50 for Sample child")'));
+  });
+
   await t.test('task editing and reminder dialogs guard Back, Escape, and saving while retaining failures', async () => {
     await evaluate('[...document.querySelectorAll("[data-view=chores] details")].find(node=>node.querySelector("summary").textContent === "All chores").open=true');
     await click('[data-edit-chore="1"]');
@@ -1016,6 +1048,34 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     await click('#list-add-form button[type="submit"]');
     await until(() => listItems.some(item => item.name === 'Garbage bags'));
     assert.equal(await evaluate('document.querySelectorAll("#list-items button").length'), 0);
+  });
+  await t.test('paired display records a one-off reward only after the adult PIN', async () => {
+    tokenPeople = [{ id: 2, name: 'Sample child', total: '$0.00', available: '$0.00', availableQuarters: 0, totalQuarters: 0 }];
+    try {
+    await click('[data-nav="chores"]');
+    await until(() => evaluate('document.body.dataset.view === "chores" && !document.querySelector("#reward-award-form").hidden'));
+    await evaluate('document.querySelector("#reward-award-form [name=childId]").focus()');
+    await until(() => evaluate('document.querySelectorAll("#reward-award-form [name=childId] option").length > 1'));
+    await evaluate('document.querySelector("#reward-award-form [name=childId]").value="2"');
+    await fill('#reward-award-form [name=description]', 'Washed the car');
+    await fill('#reward-award-form [name=rewardAmount]', '1.00');
+    await evaluate('document.querySelector("#reward-award-form").requestSubmit()');
+    await until(() => evaluate('!document.querySelector("#reward-award-form .reward-pin-pad").hidden'));
+    const awardsBefore = awards.length;
+    for (const digit of '000000') await click(`#reward-award-form [data-pin-key="${digit}"]`);
+    await click('#reward-award-confirm');
+    await until(() => evaluate('document.querySelector("#reward-award-form .form-status").textContent.includes("PIN is incorrect")'));
+    assert.equal(awards.length, awardsBefore);
+    for (const digit of '246810') await click(`#reward-award-form [data-pin-key="${digit}"]`);
+    await click('#reward-award-confirm');
+    await until(() => awards.length === awardsBefore + 1);
+    assert.equal(awards.at(-1).pin, '246810');
+    assert.equal(awards.at(-1).description, 'Washed the car');
+    await until(() => evaluate('document.querySelector("#reward-award-form .form-status").textContent.includes("Recorded $1.00 for Sample child")'));
+    } finally {
+      await click('[data-nav="lists"]');
+      await until(() => evaluate('document.body.dataset.view === "lists"'));
+    }
   });
   await t.test('paired-display keyboard supports typing, shift, symbols, deletion and other text fields', async () => {
     await evaluate('document.querySelector("#list-add-form [name=name]").focus()');

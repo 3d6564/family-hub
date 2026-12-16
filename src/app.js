@@ -8,7 +8,7 @@ import { restoreDatabase, writeBackup } from './backup.js';
 import { approveDisplayPairing, authenticate, claimDisplayPairing, clearUserSessionCookie, createDisplayPairing, createPairingCode, createSession, csrf, DEVICE_COOKIE, digest, hashPassword, parseCookies, requireAdult, requireUser, setSessionCookie, USER_COOKIE, verifyPassword } from './auth.js';
 import { chorePeriod, isChoreDue, localDate, parseDays } from './domain.js';
 import { fetchFeedEvents, validateFeedUrl } from './ical.js';
-import { adjustTokenBalance, reverseTokenTransaction, ensureTokenLedger, postChoreEarning, reverseChoreEarning, tokenLedger, tokenStatus, TokenError, withdrawTokens } from './tokens.js';
+import { adjustTokenBalance, recordRewardAward, reverseTokenTransaction, rewardPinActor, setRewardPin, ensureTokenLedger, postChoreEarning, reverseChoreEarning, tokenLedger, tokenStatus, TokenError, withdrawTokens } from './tokens.js';
 import { releaseInfo } from './release.js';
 import { createUpdateChecker } from './updates.js';
 import { currentForecast, fetchWeather, weatherProviderIds, weatherRefreshMinutes } from './weather.js';
@@ -24,6 +24,14 @@ const rewardQuarters = (value) => {
   const amount = value === undefined || value === null || value === '' ? 0 : Number(value);
   const quarters = amount * 4;
   return Number.isFinite(amount) && amount >= 0 && Number.isSafeInteger(quarters) ? quarters : null;
+};
+// Awards take a decimal string and validate exact cents, so excess precision is rejected instead of rounded.
+const awardAmountQuarters = (value) => {
+  if (typeof value !== 'string') return null;
+  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(value.trim());
+  if (!match) return null;
+  const cents = Number(match[1]) * 100 + Number((match[2] || '0').padEnd(2, '0'));
+  return cents % 25 || cents < 25 || cents > 1000000 ? null : cents / 25;
 };
 function reorder(db, table, householdId, ids) {
   const existing = db.prepare(`SELECT id FROM ${table} WHERE household_id=?`).all(householdId).map((row) => row.id);
@@ -327,6 +335,24 @@ export function createApp(db, dependencies = {}) {
       db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(passwordHash, req.auth.user_id);
       db.prepare("DELETE FROM sessions WHERE user_id=? AND kind='user' AND id<>?").run(req.auth.user_id, req.auth.id);
     })();
+    res.json({ ok: true });
+  }));
+  app.post('/api/account/reward-pin', requireAdult, asyncRoute(async (req, res) => {
+    const user = db.prepare('SELECT password_hash FROM users WHERE id=?').get(req.auth.user_id);
+    if (!user || !await verifyPassword(req.body.currentPassword, user.password_hash)) return res.status(400).json({ error: 'Current password is incorrect.' });
+    if (typeof req.body.pin !== 'string' || !/^\d{6}$/.test(req.body.pin)) return res.status(400).json({ error: 'Reward PIN must be exactly 6 digits.' });
+    try {
+      await setRewardPin(db, { householdId: req.auth.household_id, userId: req.auth.user_id, pin: req.body.pin });
+    } catch (error) {
+      if (error instanceof TokenError) return res.status(error.status).json({ error: error.message });
+      throw error;
+    }
+    res.json({ ok: true });
+  }));
+  app.post('/api/account/reward-pin/remove', requireAdult, asyncRoute(async (req, res) => {
+    const user = db.prepare('SELECT password_hash FROM users WHERE id=?').get(req.auth.user_id);
+    if (!user || !await verifyPassword(req.body.currentPassword, user.password_hash)) return res.status(400).json({ error: 'Current password is incorrect.' });
+    db.prepare('UPDATE users SET pin_hash=NULL WHERE id=?').run(req.auth.user_id);
     res.json({ ok: true });
   }));
   app.post('/api/pairing-codes', requireAdult, (req, res) => {
@@ -641,6 +667,24 @@ export function createApp(db, dependencies = {}) {
       }
     });
   }
+  app.post('/api/tokens/awards', asyncRoute(async (req, res) => {
+    try {
+      const description = text(req.body.description, 120);
+      if (!description) return res.status(400).json({ error: 'Describe the chore in 1 to 120 characters.' });
+      const quarters = awardAmountQuarters(req.body.rewardAmount);
+      if (quarters === null) return res.status(400).json({ error: 'Enter an amount in $0.25 increments, from $0.25 to $10,000.' });
+      let actorId;
+      if (req.auth.kind === 'user' && req.auth.role === 'adult') actorId = req.auth.user_id;
+      else if (req.auth.kind === 'device') actorId = (await rewardPinActor(db, { householdId: req.auth.household_id, pin: req.body.pin })).id;
+      else return res.status(403).json({ error: 'Only an adult can record a reward.' });
+      const result = recordRewardAward(db, { householdId: req.auth.household_id, actorId, userId: Number(req.body.userId), quarters, description, requestId: req.body.requestId });
+      emit(req.auth.household_id, 'tasks');
+      res.json(result);
+    } catch (error) {
+      if (error instanceof TokenError) return res.status(error.status).json({ error: error.message });
+      throw error;
+    }
+  }));
   app.get('/api/chores/history', requireAdult, (req, res) => {
     res.json(db.prepare(`SELECT c.period_key,c.completed_at,h.title,COALESCE(u.name,earner.name) assignee_name FROM chore_completions c JOIN chores h ON h.id=c.chore_id LEFT JOIN users u ON u.id=h.assignee_id LEFT JOIN token_earnings te ON te.chore_id=h.id AND te.period_key=c.period_key AND te.reversed_at IS NULL LEFT JOIN users earner ON earner.id=te.user_id WHERE h.household_id=? ORDER BY c.completed_at DESC LIMIT 2000`).all(req.auth.household_id));
   });

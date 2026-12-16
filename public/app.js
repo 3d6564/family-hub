@@ -47,7 +47,7 @@ function escapeAttribute(value){return escape(value).replaceAll('"','&quot;').re
 
 async function load(){
   const setup=await fetch('/api/setup').then(response=>response.ok?response.json():null).catch(()=>null);if(setup?.needsSetup)return showSetup();setupMode=false;
-  try{me=await api('/api/me');stopDisplayPairing();$('#display-pair').hidden=true;$('#auth').hidden=true;$('#app').hidden=false;if(me.device||me.screenId)reportScreen();$('#home-name').textContent=me.household.name.toUpperCase();$('#identity').textContent=me.user?`${me.user.name} · ${me.user.role}`:`${me.device} · paired display`;document.body.classList.toggle('is-adult',me.user?.role==='adult');$$('.adult-only').forEach(e=>e.hidden=me.user?.role!=='adult');$$('.user-only').forEach(e=>e.hidden=!me.user);$('#menu-button').hidden=false;$('#menu-button [data-account-label]').textContent=me.user?'Settings':'Admin sign in';members=[];fillMembers();await Promise.all([refresh(),renderCalendar(),loadSettings()]);const widgetsReady=openView(location.hash.slice(1)||'home');connectEvents();await widgetsReady;
+  try{me=await api('/api/me');stopDisplayPairing();$('#display-pair').hidden=true;$('#auth').hidden=true;$('#app').hidden=false;if(me.device||me.screenId)reportScreen();$('#home-name').textContent=me.household.name.toUpperCase();$('#identity').textContent=me.user?`${me.user.name} · ${me.user.role}`:`${me.device} · paired display`;document.body.classList.toggle('is-adult',me.user?.role==='adult');$$('.adult-only').forEach(e=>e.hidden=me.user?.role!=='adult');$$('.user-only').forEach(e=>e.hidden=!me.user);$('#menu-button').hidden=false;$('#menu-button [data-account-label]').textContent=me.user?'Settings':'Admin sign in';members=[];fillMembers();syncRewardAwardForm();await Promise.all([refresh(),renderCalendar(),loadSettings()]);const widgetsReady=openView(location.hash.slice(1)||'home');connectEvents();await widgetsReady;
   }catch(error){if(!$('#app').hidden)toast(error.message)}
 }
 async function refresh(){dashboard=await api('/api/dashboard');await dashboardLayout.sync(me);if(dashboard.dim&&me?.household)Object.assign(me.household,{dimEnabled:dashboard.dim.enabled,dimStart:dashboard.dim.start,dimEnd:dashboard.dim.end,timezone:dashboard.dim.timezone,theme:dashboard.dim.theme,displayTitle:dashboard.dim.displayTitle,tokenBoardEnabled:dashboard.dim.tokenBoardEnabled,routineMorningStart:dashboard.dim.routineMorningStart,routineAfternoonStart:dashboard.dim.routineAfternoonStart,routineBedtimeStart:dashboard.dim.routineBedtimeStart});updateHouseholdTitle();renderTasks();renderPlans();renderWeather();if(document.body.dataset.view==='tokens')await renderTokens();await renderTokenBoard();applyDim()}
@@ -405,6 +405,7 @@ function setupSettingsPresentation() {
     'weather-form': ['Forecast', 'Choose a provider, location, and how often to update.'],
     'member-form': ['Add a person', 'Invite an adult or add a child to your household.'],
     'password-form': ['Change password', 'Use a unique password to protect your account.'],
+    'reward-pin-form': ['Reward PIN', 'A 6-digit PIN for recording one-off rewards from a paired display. Corrections still require an adult sign-in.'],
     'screen-pair-form': ['Add or reconnect', 'Open Family Hub on your display and enter the code shown there.'],
   };
   for (const [id, [title, description]] of Object.entries(rows)) {
@@ -454,6 +455,7 @@ function openView(name) {
   $$('[data-nav]').forEach(button => { const active = button.dataset.nav === name; button.classList.toggle('active', active); if (active) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current'); });
   if (name === 'settings' && me.user?.role === 'adult') { setupDisplayTitleSetting(); setupRoutineScheduleSetting(); setupSettingsTabs(); addRoutineSettingsTab(); setupTokenBoardSetting(); setupScreensSettings(); listsView.settings(); setupSettingsPresentation(); settingsForms.watch(settingsRoot()); }
   if (name === 'lists') listsView.refresh();
+  if (name === 'chores') syncRewardAwardForm();
   const widgetsReady = name === 'tokens' ? renderTokens() : name === 'home' ? renderTokenBoard() : undefined;
   if (dashboard) renderWeather(); location.hash = name; kioskInput.viewChanged();
   return widgetsReady;
@@ -576,6 +578,8 @@ activityForms.bind($('#reminder-form'),form=>{
 },{reset:true,calendar:true,dialog:$('#reminder-dialog')});
 $('#member-form').onsubmit=async e=>{e.preventDefault();if(await settingsForms.run(e.target,()=>api('/api/members',{method:'POST',body:JSON.stringify(formJson(e.target))}),{reset:true}))await reloadMembers()};
 $('#password-form').onsubmit=e=>{e.preventDefault();settingsForms.run(e.target,async()=>{const values=formJson(e.target);if(values.newPassword!==values.confirmPassword)throw new Error('New passwords do not match.');await api('/api/password',{method:'POST',body:JSON.stringify(values)})},{reset:true})};
+$('#reward-pin-form').onsubmit=e=>{e.preventDefault();settingsForms.run(e.target,async()=>{const values=formJson(e.target);if(values.pin!==values.confirmPin)throw new Error('Reward PINs do not match.');if(!/^\d{6}$/.test(values.pin))throw new Error('Reward PIN must be exactly 6 digits.');await api('/api/account/reward-pin',{method:'POST',body:JSON.stringify({currentPassword:values.currentPassword,pin:values.pin})})},{reset:true})};
+$('#reward-pin-remove').onclick=async()=>{const form=$('#reward-pin-form');if(!settingsForms.guard(form))return;await settingsAction($('#reward-pin-remove'),async()=>{await api('/api/account/reward-pin/remove',{method:'POST',body:JSON.stringify({currentPassword:form.elements.currentPassword.value})});form.reset()})};
 $('#week-start-form').onsubmit=e=>{e.preventDefault();settingsForms.run(e.target,async()=>{const {weekStartsOn}=await api('/api/household/week-start',{method:'PUT',body:JSON.stringify(formJson(e.target))});me.household.weekStartsOn=weekStartsOn;await renderCalendar()})};
 $('#theme-form').onsubmit=e=>{e.preventDefault();settingsForms.run(e.target,async()=>{const {theme}=await api('/api/household/theme',{method:'PUT',body:JSON.stringify(formJson(e.target))});me.household.theme=theme;applyDim()})};
 $('#theme-toggle').onclick=()=>{const {dimEnabled,dimStart,dimEnd,timezone}=me.household,scheduled=!!dimEnabled&&isDimTime(dimStart,dimEnd,new Date(),timezone||'UTC'),mode=document.documentElement.classList.contains('display-dim')?'light':'dark';if(scheduled)localStorage.setItem('family-hub-theme-schedule-override',mode);else{localStorage.setItem('family-hub-theme-mode',mode);localStorage.removeItem('family-hub-theme-schedule-override')}applyDim()};
@@ -657,6 +661,75 @@ $('#token-board').onclick=()=>openView('tokens');$('#token-clear').onclick=()=>{
 $('#token-ledger').onclick=async()=>{if(!tokenState.userId)return;try{await openTokenLedger()}catch(error){toast(error.message)}};
 $('#token-adjustment-form').onsubmit=async event=>{event.preventDefault();const form=event.target,status=$('.form-status',form),quarters=Math.round(Number(form.elements.amount.value)*4);status.classList.remove('error');if(!Number.isInteger(quarters)||!quarters){status.textContent='Use a non-zero amount in $0.25 increments.';status.classList.add('error');return}status.textContent='Saving…';try{await api('/api/tokens/adjustments',{method:'POST',body:JSON.stringify({userId:tokenState.userId,quarters,reason:form.elements.reason.value,requestId:crypto.randomUUID()})});form.reset();status.textContent='Saved.';await openTokenLedger()}catch(error){status.textContent=`${error.message} Your change was not saved. Try again.`;status.classList.add('error')}};
 document.addEventListener('click',async event=>{const button=event.target.closest('[data-token-reverse]');if(!button||me.user?.role!=='adult')return;const reason=prompt('Reason for reversing this transaction');if(!reason)return;button.disabled=true;try{await api('/api/tokens/reversals',{method:'POST',body:JSON.stringify({userId:tokenState.userId,transactionType:button.dataset.tokenType,transactionId:Number(button.dataset.tokenReverse),reason,requestId:crypto.randomUUID()})});await openTokenLedger()}catch(error){button.disabled=false;toast(error.message)}});$('#token-dispense').onclick=async()=>{const person=tokenState.people.find(item=>item.id===tokenState.userId);if(!person||$('#token-dispense').disabled)return;if(!tokenState.requestId)tokenState.requestId=crypto.randomUUID();const button=$('#token-dispense');button.disabled=true;try{const result=await api('/api/tokens/withdraw',{method:'POST',body:JSON.stringify({userId:person.id,requestId:tokenState.requestId,copper:tokenState.counts.copper,silver:tokenState.counts.silver,gold:tokenState.counts.gold})});tokenState.requestId='';tokenState.counts={copper:0,silver:0,gold:0};await renderTokens();$('#token-message').textContent=`Dispensed ${result.dispensed.amount} for ${result.person.name}.`}catch(error){$('#token-message').textContent=error.message;renderTokenScreen()}};
+let rewardAwardState={requestId:'',pin:'',busy:false};
+/** Load the children who can receive a one-off reward into the award form select. */
+async function loadRewardAwardChildren(){
+  const form=$('#reward-award-form');if(!form)return;
+  try{
+    const people=(await api('/api/tokens')).people||[],selected=form.elements.childId.value;
+    form.elements.childId.innerHTML='<option value="">Choose a child</option>'+people.map(person=>`<option value="${person.id}">${escape(person.name)}</option>`).join('');
+    if(people.some(person=>String(person.id)===selected))form.elements.childId.value=selected;
+  }catch{}
+}
+/** Wire the one-off reward form: review first, PIN pad on paired displays, one requestId per review. */
+function setupRewardAwardForm(){
+  const form=$('#reward-award-form');if(!form||form.dataset.ready)return;form.dataset.ready='1';
+  const confirm=$('#reward-award-confirm'),cancel=$('#reward-award-cancel'),review=$('.reward-award-review',form),pad=$('.reward-pin-pad',form),summary=$('.reward-award-summary',form),status=$('.form-status',form),reviewButton=$('button[type=submit]',form),fields=[form.elements.childId,form.elements.description,form.elements.rewardAmount];
+  const isDevice=()=>!!me?.device&&!me.user;
+  const showStatus=(message,error=false)=>{status.textContent=message;status.classList.toggle('error',error);status.setAttribute('role',error?'alert':'status')};
+  const pinDots=()=>{$('.reward-pin-dots',form).textContent='●'.repeat(rewardAwardState.pin.length)+'○'.repeat(6-rewardAwardState.pin.length)};
+  const setBusy=busy=>{rewardAwardState.busy=busy;confirm.disabled=busy;cancel.disabled=busy;reviewButton.disabled=busy};
+  const resetReview=()=>{review.hidden=true;pad.hidden=true;reviewButton.hidden=false;fields.forEach(field=>field.disabled=false);rewardAwardState.pin='';pinDots();setBusy(false)};
+  const amountQuarters=()=>{const match=/^(\d+)(?:\.(\d{1,2}))?$/.exec(form.elements.rewardAmount.value.trim());if(!match)return null;const cents=Number(match[1])*100+Number((match[2]||'0').padEnd(2,'0'));return cents%25||cents<25||cents>1000000?null:cents/25};
+  async function submitAward(){
+    if(rewardAwardState.busy)return;
+    const quarters=amountQuarters(),childName=form.elements.childId.selectedOptions[0]?.textContent||'';
+    setBusy(true);showStatus('Saving…');
+    try{
+      await api('/api/tokens/awards',{method:'POST',body:JSON.stringify({userId:Number(form.elements.childId.value),description:form.elements.description.value.trim(),rewardAmount:form.elements.rewardAmount.value,requestId:rewardAwardState.requestId,...(isDevice()?{pin:rewardAwardState.pin}:{})})});
+      form.reset();rewardAwardState.requestId='';resetReview();showStatus(`Recorded ${tokenMoney(quarters)} for ${childName}.`);
+      try{await refresh()}catch{toast('Reward recorded. Reload to see updated balances.')}
+    }catch(error){
+      showStatus(`${error.message} Your change was not saved. Try again.`,true);
+      rewardAwardState.pin='';pinDots();
+    }finally{setBusy(false)}
+  }
+  form.onsubmit=event=>{
+    event.preventDefault();if(!review.hidden)return;
+    const quarters=amountQuarters();
+    if(quarters===null){showStatus('Enter an amount in $0.25 increments, from $0.25 to $10,000.',true);return}
+    if(!form.elements.childId.value){showStatus('Choose a child.',true);return}
+    if(!form.elements.description.value.trim()){showStatus('Describe what they did.',true);return}
+    if(!rewardAwardState.requestId)rewardAwardState.requestId=crypto.randomUUID();
+    summary.textContent=`Credit ${form.elements.childId.selectedOptions[0]?.textContent||''} ${tokenMoney(quarters)} for “${form.elements.description.value.trim()}”?`;
+    showStatus('');review.hidden=false;reviewButton.hidden=true;fields.forEach(field=>field.disabled=true);
+    if(isDevice()){kioskInput.viewChanged();pad.hidden=false;rewardAwardState.pin='';pinDots()}
+  };
+  confirm.onclick=()=>{
+    if(isDevice()&&rewardAwardState.pin.length!==6){showStatus('Enter the 6-digit reward PIN.',true);return}
+    submitAward();
+  };
+  cancel.onclick=()=>{rewardAwardState.requestId='';resetReview();showStatus('')};
+  $$('[data-pin-key]',form).forEach(button=>button.onclick=()=>{
+    const key=button.dataset.pinKey;
+    if(key==='clear')rewardAwardState.pin='';else if(key==='backspace')rewardAwardState.pin=rewardAwardState.pin.slice(0,-1);else if(rewardAwardState.pin.length<6)rewardAwardState.pin+=key;
+    pinDots();
+  });
+  document.addEventListener('keydown',event=>{
+    if(pad.hidden||rewardAwardState.busy)return;
+    if(/^\d$/.test(event.key)){event.preventDefault();if(rewardAwardState.pin.length<6){rewardAwardState.pin+=event.key;pinDots()}}
+    else if(event.key==='Backspace'){event.preventDefault();rewardAwardState.pin=rewardAwardState.pin.slice(0,-1);pinDots()}
+  });
+  form.elements.childId.addEventListener('focus',()=>loadRewardAwardChildren());
+  resetReview();
+}
+/** Show the one-off reward form only to adult sessions and paired displays. */
+function syncRewardAwardForm(){
+  const form=$('#reward-award-form');if(!form)return;
+  setupRewardAwardForm();
+  form.hidden=!(me?.user?.role==='adult'||me?.device);
+  if(!form.hidden)loadRewardAwardChildren();
+}
 function screenReport(){const ratio=window.devicePixelRatio||1;return {screenWidth:Math.round(screen.width*ratio),screenHeight:Math.round(screen.height*ratio),viewportWidth:innerWidth,viewportHeight:innerHeight,pixelRatio:ratio}}
 let screenReportPending = null, screenReportAgain = false;
 /** Report paired browser viewports even during adult sign-in, with one request in flight. */

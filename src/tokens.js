@@ -1,3 +1,4 @@
+import { hashRewardPin, verifyPassword } from './auth.js';
 import { localDate } from './domain.js';
 
 export const tokenValues = { copper: 1, silver: 2, gold: 4 };
@@ -146,13 +147,13 @@ export function tokenLedger(db, householdId, userId, { canManage = false } = {})
   const events = [
     ...earnings.filter(row => !row.reversed_at).map(row => ({ sort: earnedOn(row.period_key, row.created_at, household.timezone), time: '', order: 0, id: row.id, type: 'earning', date: ledgerDate(row.period_key, row.created_at, household.timezone), description: row.title || 'Removed chore', change: row.quarters, earned: row.quarters, canReverse: false })),
     ...withdrawals.map(row => ({ sort: earnedOn('', row.created_at, household.timezone), time: utcTimestamp(row.created_at), order: 1, id: row.id, type: 'withdrawal', date: row.date, description: row.label, change: -row.quarters, earned: 0, reversed: reversedWithdrawals.has(row.id), reversalId: reversedWithdrawals.get(row.id) || null, canReverse: canManage && !reversedWithdrawals.has(row.id) && row.label !== 'Earlier rewards marked withdrawn' })),
-    ...adjustments.map(row => ({ sort: earnedOn('', row.created_at, household.timezone), time: utcTimestamp(row.created_at), order: 2, id: row.id, type: row.kind === 'manual' ? 'adjustment' : 'reversal', date: ledgerDate('', row.created_at, household.timezone), description: row.kind === 'reversal' ? `Reversal of ${row.withdrawal_id !== null ? 'withdrawal' : 'adjustment'} #${row.withdrawal_id ?? row.adjustment_id}` : 'Adult balance adjustment', change: row.quarters, earned: 0, reversed: reversedAdjustments.has(row.id), reversalId: reversedAdjustments.get(row.id) || null, canReverse: canManage && row.kind === 'manual' && !reversedAdjustments.has(row.id), ...(canManage ? { reason: row.reason, actorName: row.actor_name } : {}) })),
+    ...adjustments.map(row => ({ sort: earnedOn('', row.created_at, household.timezone), time: utcTimestamp(row.created_at), order: 2, id: row.id, type: row.kind === 'manual' ? 'adjustment' : 'reversal', date: ledgerDate('', row.created_at, household.timezone), description: row.kind === 'reversal' ? `Reversal of ${row.withdrawal_id !== null ? 'withdrawal' : 'adjustment'} #${row.withdrawal_id ?? row.adjustment_id}` : (row.description || 'Adult balance adjustment'), change: row.quarters, earned: 0, reversed: reversedAdjustments.has(row.id), reversalId: reversedAdjustments.get(row.id) || null, canReverse: canManage && row.kind === 'manual' && !reversedAdjustments.has(row.id), ...(canManage ? { reason: row.reason, actorName: row.actor_name } : {}) })),
   ].sort((a, b) => a.sort.localeCompare(b.sort) || a.time.localeCompare(b.time) || a.order - b.order || a.id - b.id);
   let availableQuartersRunning = 0, totalQuartersRunning = 0;
   const lines = events.map(event => {
     totalQuartersRunning += event.earned;
     availableQuartersRunning += event.change;
-    return { id: event.id, type: event.type, date: event.date, description: event.description, amount: `${event.change < 0 ? '-' : ''}${formatQuarters(Math.abs(event.change))}`, quarters: event.change, kind: event.change < 0 ? 'debit' : 'credit', available: formatQuarters(availableQuartersRunning), total: formatQuarters(totalQuartersRunning), canReverse: !!event.canReverse, reversed: !!event.reversed, reversalId: event.reversalId || null, ...(canManage && event.reason ? { reason: event.reason, actorName: event.actorName } : {}) };
+    return { id: event.id, type: event.type, date: event.date, description: event.description, amount: `${event.change < 0 ? '-' : ''}${formatQuarters(Math.abs(event.change))}`, quarters: event.change, kind: event.change < 0 ? 'debit' : 'credit', available: formatQuarters(availableQuartersRunning), total: formatQuarters(totalQuartersRunning), canReverse: !!event.canReverse, reversed: !!event.reversed, reversalId: event.reversalId || null, ...(canManage ? { actorName: event.actorName, ...(event.reason && event.description !== event.reason ? { reason: event.reason } : {}) } : {}) };
   });
   return { person, entries, withdrawals: withdrawals.map(({ date, label, amount }) => ({ date, label, amount })), lines, managementAllowed: canManage };
 
@@ -265,8 +266,8 @@ function recordCorrection(db, input, kind) {
       quarters = withdrawalId !== null ? original.quarters : -original.quarters;
     }
     if (availableQuarters(db, householdId, values.userId) + quarters < 0) throw new TokenError('This would make the available balance negative. To undo a withdrawal, select Reverse on that ledger line instead of subtracting again.', 409);
-    const result = db.prepare(`INSERT INTO token_adjustments(household_id,user_id,actor_id,actor_name,quarters,reason,kind,withdrawal_id,adjustment_id,request_id,created_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(householdId, values.userId, actor.id, actor.name, quarters, values.reason, kind, withdrawalId, adjustmentId, values.requestId, nextTokenTimestamp(db, householdId, values.userId));
+    const result = db.prepare(`INSERT INTO token_adjustments(household_id,user_id,actor_id,actor_name,quarters,reason,kind,withdrawal_id,adjustment_id,description,request_id,created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(householdId, values.userId, actor.id, actor.name, quarters, values.reason, kind, withdrawalId, adjustmentId, input.description || null, values.requestId, nextTokenTimestamp(db, householdId, values.userId));
     return { replayed: false, transactionId: Number(result.lastInsertRowid) };
   });
   const result = change.immediate();
@@ -278,3 +279,74 @@ export function adjustTokenBalance(db, input) { return recordCorrection(db, inpu
 
 /** Restore a withdrawal or offset a manual adjustment once, without deleting it. */
 export function reverseTokenTransaction(db, input) { return recordCorrection(db, input, 'reversal'); }
+
+/** Record a one-off reward as a manual adjustment, so the existing reversal path can correct it. */
+export function recordRewardAward(db, input) {
+  if (!Number.isSafeInteger(input.quarters) || input.quarters < 1 || input.quarters > 40000) throw new TokenError('Enter an amount in $0.25 increments, from $0.25 to $10,000.');
+  const description = typeof input.description === 'string' ? input.description.trim() : '';
+  if (!description || description.length > 120) throw new TokenError('Describe the chore in 1 to 120 characters.');
+  return adjustTokenBalance(db, { ...input, description, reason: description });
+}
+
+const REWARD_PIN_MAX_FAILURES = 5;
+const REWARD_PIN_LOCK_MS = 15 * 60 * 1000;
+
+// PIN checks and changes run one at a time per household in this process, so
+// concurrent attempts cannot race the failure counter or duplicate a PIN.
+const rewardPinChains = new Map();
+function withRewardPinLock(householdId, work) {
+  const previous = rewardPinChains.get(householdId) || Promise.resolve();
+  const result = previous.then(work, work);
+  const settled = result.then(() => {}, () => {});
+  rewardPinChains.set(householdId, settled);
+  settled.then(() => { if (rewardPinChains.get(householdId) === settled) rewardPinChains.delete(householdId); });
+  return result;
+}
+
+/** Set one adult's reward PIN, rejecting a PIN already used by another adult in the household. */
+export async function setRewardPin(db, { householdId, userId, pin } = {}) {
+  if (typeof pin !== 'string' || !/^\d{6}$/.test(pin)) throw new TokenError('Reward PIN must be exactly 6 digits.', 400);
+  return withRewardPinLock(householdId, async () => {
+    const others = db.prepare("SELECT pin_hash FROM users WHERE household_id=? AND role='adult' AND pin_hash IS NOT NULL AND id<>?").all(householdId, userId);
+    for (const other of others) {
+      if (await verifyPassword(pin, other.pin_hash)) throw new TokenError('That PIN is already in use by another adult. Choose a different PIN.', 409);
+    }
+    db.prepare('UPDATE users SET pin_hash=? WHERE id=? AND household_id=?').run(await hashRewardPin(pin), userId, householdId);
+  });
+}
+
+/** Verify a paired-display reward PIN and return the adult it belongs to.
+
+ * Five incorrect attempts lock display awards for the household for 15
+ * minutes. Adult sessions are not affected by the lock.
+ */
+export async function rewardPinActor(db, { householdId, pin } = {}) {
+  if (typeof pin !== 'string' || !/^\d{6}$/.test(pin)) throw new TokenError('Enter the 6-digit reward PIN.', 400);
+  return withRewardPinLock(householdId, async () => {
+  const state = () => db.prepare('SELECT pin_failed_attempts,pin_locked_until FROM households WHERE id=?').get(householdId);
+  const household = state();
+  if (!household) throw new TokenError('Household not found.', 404);
+  const lockedMessage = 'Display rewards are locked after too many incorrect PIN attempts. Sign in as an adult or try again later.';
+  if (household.pin_locked_until && Date.parse(household.pin_locked_until) > Date.now()) throw new TokenError(lockedMessage, 429);
+  const adults = db.prepare("SELECT id,name,pin_hash FROM users WHERE household_id=? AND role='adult' AND pin_hash IS NOT NULL ORDER BY id").all(householdId);
+  for (const adult of adults) {
+    if (await verifyPassword(pin, adult.pin_hash)) {
+      db.prepare('UPDATE households SET pin_failed_attempts=0,pin_locked_until=NULL WHERE id=?').run(householdId);
+      return { id: adult.id, name: adult.name };
+    }
+  }
+  const locked = db.transaction(() => {
+    const current = state();
+    if (current.pin_locked_until && Date.parse(current.pin_locked_until) > Date.now()) return true;
+    const attempts = (current.pin_failed_attempts || 0) + 1;
+    if (attempts >= REWARD_PIN_MAX_FAILURES) {
+      db.prepare('UPDATE households SET pin_failed_attempts=0,pin_locked_until=? WHERE id=?').run(new Date(Date.now() + REWARD_PIN_LOCK_MS).toISOString(), householdId);
+      return true;
+    }
+    db.prepare('UPDATE households SET pin_failed_attempts=?,pin_locked_until=NULL WHERE id=?').run(attempts, householdId);
+    return false;
+  }).immediate();
+  if (locked) throw new TokenError(lockedMessage, 429);
+  throw new TokenError('PIN is incorrect.', 403);
+  });
+}

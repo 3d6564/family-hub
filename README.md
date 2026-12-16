@@ -88,6 +88,16 @@ manual adjustments can be reversed once. The original line remains visible and
 marked as reversed. Paired displays can still dispense tokens, but they cannot
 adjust or reverse ledger entries.
 
+Adults can record a one-off reward from Chores without creating a chore:
+choose the child, describe the work, and enter an amount in $0.25 increments.
+Amounts that are not exact $0.25 multiples are rejected, never rounded. Review
+the child, description, and amount before confirming. The entry appears in the
+child's ledger with its description and does not change the chore-earned total.
+To correct it, an adult reverses the ledger line. An adult can set a 6-digit
+reward PIN in Account & data. A paired display can then record a one-off
+reward after the PIN is entered at confirmation. Five incorrect PIN attempts
+lock display rewards for 15 minutes. The PIN cannot adjust or reverse entries.
+
 Completing a chore assigned to anyone does not change that chore. If the chore
 has a reward, choose the child who earned it before the completion is saved.
 The reward is added to that child's available balance. Unchecking the chore
