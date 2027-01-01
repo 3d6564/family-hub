@@ -1,4 +1,4 @@
-import { normalizeDashboardGrid, defaultDashboardGrid, createDashboardGrid, createVisualGridEditor } from './dashboard-grid.js';
+import { withMealsTile, normalizeDashboardGrid, defaultDashboardGrid, createDashboardGrid, createVisualGridEditor } from './dashboard-grid.js';
 import { createRemoteDashboardEditor } from './dashboard-preview-editor.js';
 
 const storageKey = 'family-hub-dashboard-layout';
@@ -25,8 +25,11 @@ export function normalizeDashboardLayout(value) {
     text: choice('text', ['standard', 'large', 'extra-large'], 'standard'),
     width: choice('width', ['balanced', 'wide'], 'balanced'),
     forecast: choice('forecast', ['compact', 'expanded'], 'compact'),
-    cards: Object.fromEntries(cardDescriptions.map(([id]) => [id, source.cards?.[id] !== false])),
-    ...(grid ? { grid } : {}),
+    cards: {
+      ...Object.fromEntries(cardDescriptions.map(([id]) => [id, source.cards?.[id] !== false])),
+      ...(typeof source.cards?.meals === 'boolean' ? { meals: source.cards.meals } : {}),
+    },
+    ...(grid ? { grid: source.cards?.meals === true ? withMealsTile(grid) : grid } : {}),
   };
 }
 
@@ -104,6 +107,7 @@ export function setupDashboardLayout(api, onSaved = () => {}) {
     for (const key of ['density', 'text', 'width', 'forecast']) {
       root.dataset[`dashboard${key[0].toUpperCase()}${key.slice(1)}`] = preferences[key];
     }
+    root.dataset.dashboardHideMeals = String(preferences.cards.meals !== true);
     for (const [id, enabled] of Object.entries(preferences.cards)) {
       root.dataset[`dashboardHide${id[0].toUpperCase()}${id.slice(1)}`] = String(!enabled);
     }
@@ -322,6 +326,7 @@ export function setupDashboardLayout(api, onSaved = () => {}) {
         if (session !== state) return;
         viewport = reportedViewport || result.viewport || viewport;
         const initial = result.layout || (local ? previous : null);
+        if (local) runtimeGrid.update(initial?.grid, normalizeDashboardLayout(initial).cards);
         editor = local ? createVisualGridEditor({
           parent: editorHost, grid: initial?.grid,
           liveStage: runtimeGrid.element(),
@@ -330,14 +335,14 @@ export function setupDashboardLayout(api, onSaved = () => {}) {
           initialCards: normalizeDashboardLayout(initial).cards,
           configure(widget, settings) {
             const help = document.createElement('p');
-            help.textContent = cardDescriptions.find(([id]) => id === widget)?.[2] || 'Use Calendar for the full calendar. This widget shares the same events.';
+            help.textContent = widget === 'meals' ? 'Planned meals for today and the next seven days.' : cardDescriptions.find(([id]) => id === widget)?.[2] || 'Use Calendar for the full calendar. This widget shares the same events.';
             settings.append(help);
             if (widget !== 'calendar') {
               const label = document.createElement('label');
               label.className = 'check-label';
               const input = document.createElement('input');
               input.type = 'checkbox'; input.dataset.widgetVisible = widget;
-              input.checked = (initial?.cards || normalizeDashboardLayout(null).cards)[widget] !== false;
+              input.checked = normalizeDashboardLayout(initial).cards[widget] === true;
               input.onchange = () => { draftCards[widget] = input.checked; editor.cards(draftCards); changed(); };
               label.append(input, document.createTextNode(' Show on Home'));
               settings.append(label);

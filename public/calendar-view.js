@@ -25,6 +25,13 @@ function dateFromKey(key) {
 
 /** Return each local day an event covers. All-day end dates are exclusive. */
 export function eventSpanDays(event) {
+  // A timed meal belongs to the same household day as the eight-day Home plan.
+  if (event.mealTimezone && event.start?.dateTime) {
+    const date = new Intl.DateTimeFormat('en-CA', {
+      year: 'numeric', month: '2-digit', day: '2-digit', timeZone: event.mealTimezone
+    }).format(new Date(event.start.dateTime));
+    return [{ date, position: 'single' }];
+  }
   const startKey = event.start?.date || (event.start?.dateTime ? dateKey(new Date(event.start.dateTime)) : null);
   if (!startKey) return [];
   const start = dateFromKey(startKey);

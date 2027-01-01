@@ -38,6 +38,9 @@ html[data-dashboard-text="extra-large"]{font-size:20px}
 #app .dashboard-grid .item-form,#app .dashboard-grid details.adult-only,#app .dashboard-grid .task-description{display:none}
 body[data-view="home"] #app .weather-card,body[data-view="home"] #app .token-board{display:block}
 #app .dashboard-grid>[hidden]{display:none!important}
+#app .dashboard-grid>#meal-board[hidden],
+#app aside #meal-board,
+html[data-dashboard-hide-meals="true"] body:not([data-home-editing]) .dashboard-grid>#meal-board,
 html[data-dashboard-hide-weather="true"] body:not([data-home-editing]) .dashboard-grid>[data-grid-widget="weather"],
 html[data-dashboard-hide-routines="true"] body:not([data-home-editing]) .dashboard-grid>[data-grid-widget="routines"],
 html[data-dashboard-hide-chores="true"] body:not([data-home-editing]) .dashboard-grid>[data-grid-widget="chores"],
@@ -145,3 +148,7 @@ body[data-home-editing] #app .dashboard-grid>.card[data-editor-omitted="true"]{d
   body[data-home-editing] #app .dashboard-grid>.calendar{display:block!important}
   .widget-edit-toolbar button{min-width:40px;min-height:40px;width:40px;height:40px}
 }
+.meal-day{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;padding:8px 0;overflow-wrap:anywhere}
+.meal-day+.meal-day{border-top:1px solid var(--line)}
+.meal-day strong{flex:0 1 7em}
+.meal-day span{flex:1 1 9em}

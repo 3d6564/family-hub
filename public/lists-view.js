@@ -100,7 +100,6 @@ export function createListsView({ api, settingsForms, getMe }) {
       option.onpointerdown = event => event.preventDefault();
       option.onclick = () => {
         panel.input.value = name;
-        drafts.set(panel.input.dataset.listDraft, name);
         closeSuggestions(panel);
         panel.input.focus({ preventScroll: true });
       };
@@ -236,7 +235,7 @@ export function createListsView({ api, settingsForms, getMe }) {
     const field = document.createElement('div'); field.className = 'list-add-field';
     const label = document.createElement('label'); label.append('New item');
     const input = document.createElement('input'); input.name = 'name'; input.maxLength = 500; input.autocomplete = 'off'; input.required = true; input.dataset.listDraft = list.id;
-    input.value = drafts.get(list.id) || '';
+    input.value = drafts.get(list.id)?.name || '';
     const suggestions = document.createElement('div'); suggestions.id = `list-item-suggestions-${index}`;
     suggestions.className = 'list-item-suggestions'; suggestions.setAttribute('role', 'listbox');
     suggestions.setAttribute('aria-label', `Suggestions for ${list.name}`); suggestions.hidden = true;
@@ -245,13 +244,14 @@ export function createListsView({ api, settingsForms, getMe }) {
     label.append(input); field.append(label);
     const entry = document.createElement('div'); entry.className = 'list-entry';
     const note = noteField(), editor = createNoteEditor(list.id);
+    note.value = drafts.get(list.id)?.note || '';
     note.rows = 1; note.placeholder = 'Note (optional)';
     note.setAttribute('aria-label', 'New item note (optional)');
     entry.append(field, note, suggestions);
     const add = document.createElement('button'); add.type = 'submit'; add.textContent = 'Add item';
     form.append(entry, add);
     const panel = { root, heading, connection, form, input, note, editor, items: null, tab: null, suggestions, activeSuggestion: -1 };
-    input.oninput = () => { drafts.set(list.id, input.value); updateSuggestions(panel); };
+    input.oninput = () => updateSuggestions(panel);
     input.onfocus = () => updateSuggestions(panel);
     input.onblur = () => closeSuggestions(panel);
     input.onkeydown = event => {
@@ -306,7 +306,8 @@ export function createListsView({ api, settingsForms, getMe }) {
     $('#list-name').textContent = lists.length === 1 ? lists[0].name : 'Lists';
     status(!lists.length ? 'No shared lists are enabled. An adult can connect AnyList in Settings → Connections.' : 'Changes are shared with AnyList.', lists.length ? 'ready' : 'empty');
     for (const [id, panel] of panels) if (!lists.some(list => list.id === id)) {
-      drafts.set(id, panel.input.value); panel.root.remove(); panel.tab.remove(); panels.delete(id);
+      drafts.set(id, { name: panel.input.value, note: panel.note.value });
+      panel.root.remove(); panel.tab.remove(); panels.delete(id);
     }
     for (const list of lists) {
       let panel = panels.get(list.id);
@@ -374,8 +375,17 @@ export function createListsView({ api, settingsForms, getMe }) {
     busy = true; revision++; $('#shared-list').setAttribute('aria-busy', 'true');
     for (const control of document.querySelectorAll('#shared-list input,#shared-list textarea,#shared-list button')) control.disabled = true;
     status('Saving to AnyList…', 'saving');
-    try { render(await work()); }
-    catch (error) { if (saved) render(saved); status(error.message, 'error'); }
+    const version = revision;
+    try {
+      const data = await work();
+      if (version === revision) render(data);
+    }
+    catch (error) {
+      if (version === revision) {
+        if (saved) render(saved);
+        status(error.message, 'error');
+      }
+    }
     finally {
       busy = false; $('#shared-list').removeAttribute('aria-busy');
       for (const control of document.querySelectorAll('#shared-list input,#shared-list textarea,#shared-list button')) control.disabled = false;
@@ -401,9 +411,79 @@ export function createListsView({ api, settingsForms, getMe }) {
     revision++; saved = undefined;
   }
 
+  let mealFeedId = null, calendars = [];
+  let settingsRevision = 0, writing = false, reloadSettings = false;
+
+  // Settings writes return household snapshots. Keep sibling saves and older reads
+  // from applying snapshots out of order.
+  function exclusiveSave(panel, work) {
+    return async event => {
+      event.preventDefault();
+      if (writing || !adult()) return;
+      writing = true;
+      settingsRevision++;
+      const siblings = [...panel.querySelectorAll('form, button[type="button"]')]
+        .filter(node => node !== event.currentTarget && !event.currentTarget.contains(node));
+      for (const node of siblings) node.inert = true;
+      let focus;
+      try { focus = await work(); }
+      finally {
+        for (const node of siblings) node.inert = false;
+        writing = false;
+        focus?.focus?.();
+        if (reloadSettings) { reloadSettings = false; await settings(); }
+      }
+    };
+  }
+
+  document.addEventListener('calendar-sources', event => {
+    calendars = event.detail;
+    if (mealFeedId !== null && !calendars.some(feed => feed.id === mealFeedId)) settings();
+    else showSources();
+  });
+
+  function showSources(force = false) {
+    const meals = $('#anylist-meals-form');
+    if (!meals || (!force && (settingsForms.dirty(meals) || settingsForms.busy(meals)))) return;
+    const source = meals.elements.feedId;
+    source.replaceChildren(new Option('New subscription', ''));
+    for (const feed of calendars) source.add(new Option(feed.name, String(feed.id)));
+    if (mealFeedId !== null && !calendars.some(feed => feed.id === mealFeedId)) {
+      source.add(new Option('Linked meal calendar', String(mealFeedId)));
+    }
+    source.value = mealFeedId === null ? '' : String(mealFeedId);
+    source.disabled = mealFeedId !== null;
+  }
+
   function renderSettings(data) {
     const connect = $('#anylist-connect-form'), configure = $('#anylist-config-form');
-    $('#anylist-status').textContent = !data.keyReady ? 'Host setup needed: set FAMILY_HUB_INTEGRATION_KEY before connecting.' : !data.connected ? 'Not connected.' : `${data.state === 'disabled' ? 'Disabled' : data.state === 'error' ? 'Update failed. Check the connection or reconnect.' : 'Connected'}${data.lastSuccessAt ? ` · Last updated ${new Date(data.lastSuccessAt).toLocaleString()}` : ''}. AnyList is the source of truth.`;
+    const provider = $('#anylist-provider-form'), meals = $('#anylist-meals-form');
+    const enabled = data.providerEnabled !== false;
+    const plan = data.mealPlan ?? { feedId: null, enabled: false, state: 'unconfigured' };
+    const synced = value => value ? ' · Last successful sync ' + new Date(value).toLocaleString() : '';
+    $('#anylist-provider-status').textContent = enabled ? 'AnyList is on.' : 'AnyList is off. Both capabilities are paused. Your settings are saved.';
+    if (!settingsForms.dirty(provider) && !settingsForms.busy(provider)) {
+      provider.elements.enabled.checked = enabled;
+      settingsForms.mark(provider);
+    }
+    const mealStates = {
+      unconfigured: 'No calendar linked.', disabled: enabled ? 'Disabled.' : 'Paused.',
+      ok: 'Connected.', pending: 'Waiting for the first update.', empty: 'No meals planned for the next eight days.',
+      stale: 'Update failed. Showing saved meals.', error: 'Meals unavailable. Check the subscription in Calendars.'
+    };
+    $('#anylist-meals-status').textContent = (mealStates[plan.state] ?? mealStates.error) + synced(plan.lastSuccessAt);
+    if (!settingsForms.dirty(meals) && !settingsForms.busy(meals)) {
+      mealFeedId = plan.feedId;
+      meals.elements.enabled.checked = plan.enabled;
+      $('#anylist-meals-remove').hidden = mealFeedId === null;
+      showSources(true);
+      settingsForms.mark(meals);
+    }
+    const groceryState = !data.keyReady ? 'Host setup needed: set FAMILY_HUB_INTEGRATION_KEY before connecting.'
+      : !data.connected ? 'Not connected.' : !enabled ? 'Paused.' : !data.enabled ? 'Disabled.'
+      : data.state === 'error' || data.state === 'stale' ? 'Update failed. Saved items may be stale. Check the connection or reconnect.'
+      : !data.listIds.length ? 'No lists selected.' : data.lastSuccessAt ? 'Connected.' : 'Waiting for the first update.';
+    $('#anylist-status').textContent = groceryState + synced(data.lastSuccessAt);
     if (!settingsForms.busy(connect)) { for (const field of connect.elements) field.disabled = !data.keyReady; settingsForms.update(connect); }
     configure.hidden = !data.connected; $('#anylist-actions').hidden = !data.connected;
     if (!settingsForms.dirty(configure) && !settingsForms.busy(configure)) {
@@ -421,6 +501,8 @@ export function createListsView({ api, settingsForms, getMe }) {
 
   async function settings() {
     if (!adult()) return;
+    if (writing) { reloadSettings = true; return; }
+    const version = ++settingsRevision;
     let form = $('#anylist-connect-form');
     if (!form) {
       const root = $('#integrations-grid');
@@ -428,40 +510,137 @@ export function createListsView({ api, settingsForms, getMe }) {
       panel.id = 'anylist-integration';
       panel.className = 'integration-card';
       panel.setAttribute('aria-labelledby', 'anylist-integration-title');
-      panel.innerHTML = '<div class="integration-card-heading"><div><h4 id="anylist-integration-title">AnyList</h4><p class="muted">Share selected grocery or household lists. Adults and paired displays can add and check items; only adults can delete completed items.</p></div></div><p class="muted">This is an unofficial connection. Family Hub stores only items from selected lists. Your password is used for sign-in and is not saved.</p><p id="anylist-status" role="status">Loading connection…</p><form id="anylist-connect-form" class="settings-form"><label>AnyList email<input name="email" type="email" maxlength="254" autocomplete="username" required></label><label>AnyList password<input name="password" type="password" maxlength="4096" autocomplete="current-password" required></label><button>Connect / reconnect</button></form><form id="anylist-config-form" class="settings-form" hidden><fieldset><legend>Shared lists</legend><div id="anylist-list-choices"></div></fieldset><p class="muted">Up to three lists appear together on wide screens. Larger selections and phones use tabs.</p><label class="check-label"><input name="enabled" type="checkbox"> Enable shared lists</label><button>Save list settings</button></form><div id="anylist-actions" class="screen-card-actions" hidden><button id="anylist-discover" type="button">Refresh available lists</button><button id="anylist-disconnect" type="button">Disconnect AnyList</button></div>';
+      panel.innerHTML = `
+        <div class="integration-card-heading"><div><h4 id="anylist-integration-title">AnyList</h4>
+          <p class="muted">AnyList is the source of truth. Turning it off pauses both features and keeps their settings.</p>
+        </div></div>
+        <form id="anylist-provider-form" class="settings-form">
+          <label class="check-label"><input type="checkbox" name="enabled" checked> Enable AnyList</label>
+          <button>Save AnyList settings</button>
+        </form>
+        <p id="anylist-provider-status" role="status">Loading connection…</p>
+        <section id="anylist-groceries" class="anylist-capability">
+          <h5>Grocery Lists</h5>
+          <p class="muted">Adults and paired displays can add and check items. Only adults can delete completed items. This unofficial connection stores items from selected lists only. Your password is not saved.</p>
+          <p id="anylist-status" role="status">Loading connection…</p>
+          <form id="anylist-connect-form" class="settings-form"><label>AnyList email<input name="email" type="email" maxlength="254" autocomplete="username" required></label><label>AnyList password<input name="password" type="password" maxlength="4096" autocomplete="current-password" required></label><button>Connect / reconnect</button></form>
+          <form id="anylist-config-form" class="settings-form" hidden><fieldset><legend>Shared lists</legend><div id="anylist-list-choices"></div></fieldset><p class="muted">Up to three lists appear together on wide screens. Larger selections and phones use tabs.</p><label class="check-label"><input name="enabled" type="checkbox"> Enable shared lists</label><button>Save list settings</button></form><div id="anylist-actions" class="screen-card-actions" hidden><button id="anylist-discover" type="button">Refresh available lists</button><button id="anylist-disconnect" type="button">Disconnect groceries</button></div>
+        </section>
+        <section id="anylist-meals" class="anylist-capability">
+          <h5>Meal Plan</h5>
+          <p class="muted">Edit meals in AnyList. Family Hub reads them from a separate iCalendar subscription. Grocery sign-in does not provide this link.</p>
+          <p id="anylist-meals-status" role="status">Loading meal plan…</p>
+          <form id="anylist-meals-form" class="settings-form" autocomplete="off">
+            <p class="muted">Choose only an AnyList meal calendar. Removing the meal plan also deletes that calendar from Family Hub.</p>
+            <label>Meal calendar<select name="feedId"><option value="">New subscription</option></select></label>
+            <div id="anylist-meals-new">
+              <p>Follow <a href="https://help.anylist.com/articles/meal-plan-icalendar-other-apps/" target="_blank" rel="noopener noreferrer">AnyList’s subscription guide</a> to copy your private meal plan URL. Keep it secret.</p>
+              <label>Subscription URL<input type="password" name="url" maxlength="4096" inputmode="url" autocomplete="off" spellcheck="false"></label>
+              <label>Calendar name<input name="name" value="AnyList Meal Plan" maxlength="80"></label>
+              <label>Calendar color<input name="color" type="color" value="#12a8a0"></label>
+            </div>
+            <label class="check-label"><input type="checkbox" name="enabled"> Enable meal plan</label>
+            <p class="muted">Choose visibility and color in Settings → Calendars. Add Meals to Home in the layout editor.</p>
+            <button>Save meal plan</button>
+          </form>
+          <button type="button" id="anylist-meals-remove" hidden>Remove meal calendar</button>
+        </section>`;
       root.append(panel);
+      const provider = $('#anylist-provider-form'), meals = $('#anylist-meals-form');
+      const calendarsChanged = () => document.dispatchEvent(new Event('anylist-calendar-change'));
+      for (const target of [provider, meals]) {
+        target.onsubmit = exclusiveSave(panel, async () => {
+          const isMeal = target === meals;
+          const fields = target.elements;
+          const body = { enabled: fields.enabled.checked };
+          let data;
+          const savedSettings = await settingsForms.run(target, async () => {
+            if (isMeal) {
+              if (fields.feedId.value) body.feedId = Number(fields.feedId.value);
+              else {
+                body.url = fields.url.value.trim();
+                body.name = fields.name.value.trim();
+                body.color = fields.color.value;
+                if (!body.url || !body.name) throw new Error('Enter a subscription URL and calendar name.');
+              }
+            }
+            const path = isMeal ? '/api/integrations/anylist/meals' : '/api/integrations/anylist/provider';
+            data = await api(path, { method: 'PUT', body: JSON.stringify(body) });
+          }, { reset: isMeal });
+          if (!savedSettings) return;
+          renderSettings(data);
+          settingsForms.mark(target, 'Saved.');
+          calendarsChanged();
+          if (data.providerEnabled !== false && data.mealPlan?.enabled && data.mealPlan.state === 'pending') {
+            const request = settingsRevision;
+            // Verify the subscription independently of Calendar visibility and grocery sync.
+            api('/api/meals').then(() => settings()).catch(() => {
+              if (request === settingsRevision && mealFeedId === data.mealPlan.feedId) $('#anylist-meals-status').textContent = 'Meal status unavailable. Reopen Connections to retry.';
+            });
+          }
+          if (!isMeal) {
+            revision++;
+            if (data.providerEnabled === false) render({ enabled: false, lists: [] });
+            else { saved = undefined; await refresh(); }
+          }
+        });
+      }
       form = $('#anylist-connect-form');
-      form.onsubmit = event => {
-        event.preventDefault(); settingsForms.run(form, async () => {
+      form.onsubmit = exclusiveSave(panel, () => {
+        if (!settingsForms.guard(configure)) return;
+        return settingsForms.run(form, async () => {
           const data = await api('/api/integrations/anylist/connect', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(form))) });
-          form.reset(); settingsForms.mark($('#anylist-config-form')); renderSettings(data); clearDrafts(); await refresh();
+          form.reset(); renderSettings(data); clearDrafts(); await refresh();
         });
-      };
+      });
       const configure = $('#anylist-config-form');
-      configure.onsubmit = event => {
-        event.preventDefault(); settingsForms.run(configure, async () => {
-          const listIds = [...configure.querySelectorAll('[name=listIds]:checked')].map(input => input.value);
-          const data = await api('/api/integrations/anylist', { method: 'PUT', body: JSON.stringify({ listIds, enabled: configure.elements.enabled.checked }) });
-          renderSettings(data); revision++; saved = undefined; await refresh();
+      configure.onsubmit = exclusiveSave(panel, () => settingsForms.run(configure, async () => {
+        const listIds = [...configure.querySelectorAll('[name=listIds]:checked')].map(input => input.value);
+        const data = await api('/api/integrations/anylist', { method: 'PUT', body: JSON.stringify({ listIds, enabled: configure.elements.enabled.checked }) });
+        renderSettings(data); revision++; saved = undefined; await refresh();
+      }));
+      const control = (selector, work, feedback = '#anylist-status') => {
+        const button = $(selector);
+        button.onclick = exclusiveSave(panel, async () => {
+          button.disabled = true;
+          panel.setAttribute('aria-busy', 'true');
+          try { return await work(); }
+          catch (error) { $(feedback).textContent = error.message; }
+          finally { button.disabled = false; panel.removeAttribute('aria-busy'); }
         });
       };
-      const control = (selector, work) => { $(selector).onclick = async () => {
-        const button = $(selector); if (button.disabled || !settingsForms.guard(root)) return;
-        button.disabled = true; root.setAttribute('aria-busy', 'true');
-        try { await work(); } catch (error) { $('#anylist-status').textContent = error.message; }
-        finally { button.disabled = false; root.removeAttribute('aria-busy'); }
-      }; };
-      control('#anylist-discover', async () => renderSettings(await api('/api/integrations/anylist/refresh', { method: 'POST' })));
+      control('#anylist-meals-remove', async () => {
+        const name = meals.elements.feedId.selectedOptions[0].textContent;
+        if (!confirm(`Remove “${name}” from Family Hub? This deletes the linked calendar, its events and saved meals. AnyList, grocery lists and other calendars are unchanged.`)) return;
+        if (!settingsForms.guard(meals)) return;
+        renderSettings(await api('/api/integrations/anylist/meals', { method: 'DELETE', body: JSON.stringify({ feedId: mealFeedId }) }));
+        calendarsChanged();
+        return meals.elements.feedId;
+      }, '#anylist-meals-status');
+      control('#anylist-discover', async () => {
+        if (!settingsForms.guard(configure)) return;
+        renderSettings(await api('/api/integrations/anylist/refresh', { method: 'POST' }));
+      });
       control('#anylist-disconnect', async () => {
-        if (!confirm('Disconnect AnyList and remove saved tokens and list data from Family Hub?')) return;
+        if (!confirm('Disconnect groceries and remove saved grocery tokens and list data from Family Hub? Your meal plan is unchanged.')) return;
+        if (!settingsForms.guard($('#anylist-groceries'))) return;
         await api('/api/integrations/anylist', { method: 'DELETE' });
         configure.reset(); settingsForms.mark(configure); form.reset(); settingsForms.mark(form);
-        await settings(); clearDrafts(); await refresh();
+        clearDrafts();
+        render({ enabled: false, lists: [] });
+        configure.hidden = true;
+        $('#anylist-actions').hidden = true;
+        reloadSettings = true;
       });
       settingsForms.watch(root);
     }
-    try { renderSettings(await api('/api/integrations/anylist')); }
-    catch (error) { $('#anylist-status').textContent = `${error.message} Reopen Connections to retry.`; }
+    try {
+      const data = await api('/api/integrations/anylist');
+      if (version === settingsRevision && adult()) renderSettings(data);
+    } catch {
+      if (version !== settingsRevision || !adult()) return;
+      for (const id of ['provider-status', 'status', 'meals-status']) $('#anylist-' + id).textContent = 'Settings unavailable. Reopen Connections to retry.';
+    }
   }
 
   wide.addEventListener('change', layout);

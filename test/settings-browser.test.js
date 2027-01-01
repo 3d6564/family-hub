@@ -38,6 +38,7 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
   const eventStreams = new Set();
   let layoutDisplayConnected = false;
   const emitEvent = name => { for (const stream of eventStreams) stream.write(`event: ${name}\ndata: {}\n\n`); };
+  let mealPlan = { state: 'unconfigured', days: [] };
   let anylist = { keyReady: true, connected: false, enabled: false, listId: '', listIds: [], lists: [], state: 'unconfigured', lastSuccessAt: null };
   let awards = [];
   let listItems = [{ id: 'milk', name: 'Milk', notes: '', quantity: '2', quantityUnit: 'L', checked: false }, { id: 'bread', name: 'Bread', notes: '', quantity: '', checked: true }];
@@ -67,6 +68,7 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     if (route === '/api/dashboard') dashboardReads += 1;
     if (route === '/api/dashboard') return failDashboardLoad ? json({ error: 'Sample dashboard unavailable.' }, 503) : json({ today: '2026-10-25', routines: [{ id: 1, title: 'Read together', child_id: 2, child_name: 'Sample child', period: 'bedtime', completed: routineDone }], chores: [{ id: 1, title: 'Set the table', assignee_name: 'Sample child', reward_quarters: 2, completed: choreDone }], plans: [], weather: dashboardWeather });
     if (route === '/api/calendar/events') return json(calendarResponse);
+    if (route === '/api/meals') return json(mealPlan);
     if (route === '/api/tokens') {
       if (req.headers.referer?.includes('layoutEditor=1')) editorTokenReads += 1;
       if (holdTokens && req.headers.referer?.includes('layoutEditor=1')) await holdTokens;
@@ -1635,6 +1637,32 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     await click('#appearance-menu-button');
     await click('#theme-household-default');
     await click('#appearance-close');
+  });
+  await t.test('planned meals are opt-in and show multiple escaped labels, empty days and stale status', async () => {
+    mealPlan = { state: 'stale', days: [
+      { date: '2026-10-25', meals: ['Soup', '<b>Salad</b>'] }, { date: '2026-10-26', meals: [] }
+    ] };
+    try {
+      await click('[data-nav=calendar]');
+      await click('[data-nav=home]');
+      await until(() => evaluate('document.querySelectorAll("#meal-board .meal-day").length === 2'));
+      assert.equal(await evaluate('document.querySelector("#meal-board").getClientRects().length'), 0);
+      await click('#home-edit-layout');
+      await until(() => evaluate('!!document.querySelector("[data-widget-restore=meals]")'));
+      await click('#home-layout-options-toggle');
+      await click('[data-widget-restore=meals]');
+      await until(() => evaluate('document.querySelector("#meal-board").getClientRects().length > 0'));
+      const rows = await evaluate('document.querySelector("#meal-board-list").textContent');
+      assert.match(rows, /saved meals/i);
+      assert.match(rows, /TodaySoup<b>Salad<\/b>/);
+      assert.match(rows, /No meals planned/);
+      assert.equal(await evaluate('!!document.querySelector("#meal-board b")'), false);
+    } finally {
+      mealPlan = { state: 'unconfigured', days: [] };
+      await evaluate('document.querySelector("#home-cancel-layout")?.click()');
+      await click('[data-nav=home]');
+      await until(() => evaluate('document.querySelector("#meal-board").hidden'));
+    }
   });
   await t.test('remote editing waits for asynchronous token availability before freezing widget controls', async () => {
     household.tokenBoardEnabled = true;

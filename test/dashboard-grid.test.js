@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultDashboardGrid, normalizeDashboardGrid, changeDashboardGrid, reorderDashboardGrid, compactDashboardGrid, editingDashboardGrid, fittedRowHeight } from '../public/dashboard-grid.js';
+import { withMealsTile, defaultDashboardGrid, normalizeDashboardGrid, changeDashboardGrid, reorderDashboardGrid, compactDashboardGrid, editingDashboardGrid, fittedRowHeight } from '../public/dashboard-grid.js';
 
 test('fitted row heights fill the visible canvas and keep a readable minimum', () => {
   // Desktop default: 1080 px viewport, 80 px canvas top, 12 px bottom padding, 11 rows, 8 px gaps.
@@ -170,4 +170,17 @@ test('editing keeps moved and resized visible widgets at their packed positions'
       for (const item of compactDashboardGrid(grid, visible)) assert.deepEqual(editing.find(other => other.id === item.id), item);
     }
   }
+});
+
+test('optional meals keep the five required rectangles and pack away when unavailable', () => {
+  const original = defaultDashboardGrid();
+  const grid = withMealsTile(original);
+  assert.equal(grid.length, 6);
+  assert.deepEqual(grid.slice(0, 5), original);
+  assert.deepEqual(normalizeDashboardGrid(grid), grid);
+  assert.deepEqual(withMealsTile(grid), grid);
+  assert.equal(normalizeDashboardGrid(grid.slice(1)), null);
+  assert.deepEqual(compactDashboardGrid(grid, { meals: false }), compactDashboardGrid(original));
+  const bottom = original.map(item => ({ ...item, y: item.y + 85 }));
+  assert.deepEqual(normalizeDashboardGrid(withMealsTile(bottom)), withMealsTile(bottom));
 });

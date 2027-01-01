@@ -103,11 +103,23 @@ has a reward, choose the child who earned it before the completion is saved.
 The reward is added to that child's available balance. Unchecking the chore
 removes the reward when it has not been withdrawn.
 
+## AnyList
+
+Adults can enable **Grocery Lists**, **Meal Plan**, or both under
+**Settings → Connections → AnyList**. Turning AnyList off pauses both and
+keeps their settings. Other iCal feeds and Google calendars work independently.
+
+For read-only meals, link [AnyList’s official meal subscription](https://help.anylist.com/articles/meal-plan-icalendar-other-apps/)
+separately from the grocery login. Edit meals in AnyList. Choose visibility and
+color in **Settings → Calendars**. To show planned meals for today and the next
+seven household dates, add the optional meals widget to each desired Home
+layout under **Layout options > Widgets**. Existing layouts stay unchanged.
+
 ## Shared lists
 
 **Lists** shows selected lists from one AnyList account. Up to three appear
 together on wide screens; phones and larger selections use tabs.
-Adults and paired displays can add
+Signed-in household members and paired displays can add
 items and check or uncheck them. Only adults can connect AnyList or delete
 completed items. Main navigation is on the left on wide screens and at the
 bottom on phones.
@@ -231,10 +243,10 @@ item drafts remain available until the page is reloaded. Personal devices keep
 their native keyboard and do not return automatically.
 
 The host owner must set `FAMILY_HUB_INTEGRATION_KEY` before an adult connects
-AnyList in **Settings → Connections**, or saves Google OAuth credentials in
+AnyList Grocery Lists in **Settings → Connections**, or saves Google OAuth credentials in
 **Settings → Calendars → Account connections**.
-AnyList uses an unofficial protocol and needs a live-account check before relying
-on it. See the
+Grocery sync uses an experimental unofficial protocol. Live account behavior
+and meal labels remain unverified. See the
 [AnyList setup and limits](docs/anylist.md) and the
 [Google Calendar guide](docs/google-calendar.md).
 

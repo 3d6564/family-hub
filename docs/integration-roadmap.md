@@ -43,8 +43,8 @@ Keep one settings tab for each independently configured household concern:
 - **Household**: family members and their roles.
 - **Account & data**: passwords, sign-out, backup download, installed version,
   and household restoration.
-- **Connections**: outside-service connections such as AnyList. Calendar
-  connections remain under Calendars.
+- **Connections**: outside-service connections such as AnyList. Link Meal Plan here.
+  Manage calendar visibility and color under Calendars.
 
 Weather refresh defaults to 30 minutes for new and existing households. Adults
 can select 15 minutes, 30 minutes, 1 hour, or 3 hours in Settings > Weather.
@@ -88,8 +88,20 @@ pairing attempts cannot create a replacement screen silently.
 
 1. Keep iCal feeds as the default calendar connection. Add Google Calendar OAuth as an optional read-only connection so adults can display private calendars without public iCal URLs. Google remains the source of truth; Family Hub does not write events back. Encrypt OAuth refresh tokens at rest. Add Microsoft Outlook after the shared connector model supports OAuth tokens, account reconnection, sync errors, and selected calendars.
 2. Add Todoist as the first task connector. Map one shared project or selected sections to display lists. Start with read-only display and completion sync. Keep rewards, child assignments, and routine periods in Family Hub until Todoist mapping proves they fit the household workflow.
-3. AnyList was approved ahead of Todoist as an independent Lists tab. It uses one selected grocery or household list, with AnyList as the source of truth. Adults manage the connection. Signed-in household members and paired displays can add and check items; only adults can delete completed items. The connection is experimental pending a live-account check. See [AnyList setup and limits](anylist.md). A shared Todoist task connector model remains deferred.
-4. Add meal planning after lists. Use a meal-plan provider only if it supports a stable, documented account connection. Otherwise keep meals local.
+3. Keep AnyList optional. Adults configure Grocery Lists and Meal Plan
+   independently under one provider switch. Preserve selected lists and
+   individual switches when paused. AnyList owns the data. Household members
+   and paired displays can add and check items on selected lists. Only adults
+   can delete completed items. Grocery sync remains experimental. Disconnecting
+   groceries leaves meals intact. A shared Todoist connector remains deferred.
+4. Link Meal Plan to one saved iCal source using the
+   [official AnyList subscription](https://help.anylist.com/articles/meal-plan-icalendar-other-apps/).
+   Keep the URL in the calendar source and out of the grocery protocol.
+   Show read-only meals in Calendar and an optional per-screen Home widget.
+   Calendar visibility is independent of meal sync. Require confirmation to
+   delete the linked calendar. Keep other calendars and list providers usable
+   without AnyList. Live meal labels remain unverified. See
+   [AnyList setup and limits](anylist.md).
 5. Consider photos, traffic, smart-home status, and school feeds only as independent display widgets. Each must be separately enabled, so one failed provider cannot hide the calendar or tasks.
 
 ## Connector Requirements
