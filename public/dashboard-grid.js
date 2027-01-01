@@ -1,4 +1,4 @@
-export const widgetNames = { calendar: 'Calendar', weather: 'Weather', routines: 'Routines', chores: 'Chores', tokens: 'Token balances' };
+export const widgetNames = { calendar: 'Calendar', weather: 'Weather', routines: 'Routines', chores: 'Chores', tokens: 'Token balances', meals: 'Planned meals' };
 const columns = 12, maxRows = 96, gap = 8, minRowHeight = 48;
 let settingsCount = 0;
 const overlaps = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
@@ -14,20 +14,34 @@ export function defaultDashboardGrid() {
   ];
 }
 
-/** Accept exactly five bounded, non-overlapping widget rectangles, or return null. */
+/** Accept five required widgets and an optional meals tile as bounded, non-overlapping widget rectangles, or return null. */
 export function normalizeDashboardGrid(value) {
-  if (!Array.isArray(value) || value.length !== 5) return null;
+  if (!Array.isArray(value) || ![5, 6].includes(value.length)) return null;
   const ids = new Set();
   for (const item of value) {
-    if (!item || Object.keys(item).some(key => !['id', 'x', 'y', 'w', 'h'].includes(key)) ||
+    if (!item || typeof item.id !== 'string' || Object.keys(item).some(key => !['id', 'x', 'y', 'w', 'h'].includes(key)) ||
       !Object.hasOwn(widgetNames, item.id) || ids.has(item.id) ||
       !['x', 'y', 'w', 'h'].every(key => Number.isSafeInteger(item[key])) ||
       item.x < 0 || item.y < 0 || item.w < 2 || item.h < 2 || item.h > 24 ||
       item.x + item.w > columns || item.y + item.h > maxRows) return null;
     ids.add(item.id);
   }
+  if (ids.has('meals') && ids.size !== 6) return null;
   if (value.some((item, index) => value.slice(index + 1).some(other => overlaps(item, other)))) return null;
   return value.map(item => ({ id: item.id, x: item.x, y: item.y, w: item.w, h: item.h }));
+}
+
+/** Add room for meals without changing saved widget positions. */
+export function withMealsTile(grid) {
+  if (grid.some(item => item.id === 'meals')) return grid;
+  const tile = { id: 'meals', x: 8, y: Math.max(...grid.map(item => item.y + item.h)), w: 4, h: 4 };
+  if (tile.y + tile.h <= maxRows) return [...grid, tile];
+  for (tile.y = 0; tile.y <= maxRows - tile.h; tile.y++) {
+    for (tile.x = columns - tile.w; tile.x >= 0; tile.x--) {
+      if (!grid.some(item => overlaps(tile, item))) return [...grid, tile];
+    }
+  }
+  return grid;
 }
 
 /** Resize a widget and push intersecting widgets down within 96 rows. */
@@ -35,6 +49,7 @@ export function changeDashboardGrid(value, id, changes) {
   const grid = normalizeDashboardGrid(value);
   if (!grid || !Object.hasOwn(widgetNames, id)) return grid;
   const item = grid.find(widget => widget.id === id);
+  if (!item) return grid;
   const candidate = { ...item, ...changes, id };
   if (!['x', 'y', 'w', 'h'].every(key => Number.isSafeInteger(candidate[key]))) return grid;
   candidate.w = Math.max(2, Math.min(columns, candidate.w));
@@ -155,7 +170,7 @@ function rowPitch(stage) {
 
 const widgetSelectors = {
   calendar: '.layout > .calendar', weather: '#weather-card',
-  routines: 'aside [data-view="routines"]', chores: 'aside [data-view="chores"]', tokens: '#token-board',
+  routines: 'aside [data-view="routines"]', chores: 'aside [data-view="chores"]', tokens: '#token-board', meals: '#meal-board',
 };
 
 /** Place widgets on Home and restore the full calendar and task pages elsewhere. */
@@ -169,6 +184,7 @@ export function createDashboardGrid() {
     node.before(slot);
     return { id, node, slot };
   });
+  const meal = widgets.find(widget => widget.id === 'meals');
   let grid = defaultDashboardGrid(), cards = {};
   function render() {
     if (stage.classList.contains('visual-grid-stage') && document.body.dataset.view === 'home') return;
@@ -185,9 +201,11 @@ export function createDashboardGrid() {
       return;
     }
     layout.append(stage);
-    const visibility = Object.fromEntries(widgets.map(({ id, node }) => [id, cards[id] !== false && !node.hidden]));
-    const packed = compactDashboardGrid(grid, visibility);
-    for (const [index, item] of [...grid].sort((a, b) => a.y - b.y || a.x - b.x).entries()) {
+    const displayedGrid = meal.node.hidden ? grid : withMealsTile(grid);
+    if (!displayedGrid.some(item => item.id === 'meals') && meal.node.parentElement === stage) meal.slot.after(meal.node);
+    const visibility = Object.fromEntries(widgets.map(({ id, node }) => [id, (id === 'meals' ? cards.meals === true : cards[id] !== false) && !node.hidden]));
+    const packed = compactDashboardGrid(displayedGrid, visibility);
+    for (const [index, item] of [...displayedGrid].sort((a, b) => a.y - b.y || a.x - b.x).entries()) {
       const { node } = widgets.find(widget => widget.id === item.id);
       const position = packed.find(widget => widget.id === item.id) || item;
       node.dataset.gridWidget = item.id;
@@ -228,7 +246,20 @@ export function createVisualGridEditor({ parent, grid, onChange, liveStage, conf
   tools.className = 'visual-grid-tools';
   const selected = document.createElement('select');
   selected.setAttribute('aria-label', 'Widget to move or resize');
-  for (const [id, name] of Object.entries(widgetNames)) selected.add(new Option(name, id));
+  // A meal response can arrive after the local or preview editor opens.
+  const meal = document.querySelector('#meal-board');
+  const tileFor = id => id === 'meals' ? meal : [...stage.children].find(node => node.dataset.gridWidget === id);
+  let savedMeals;
+  const editorGrid = input => {
+    const base = normalizeDashboardGrid(input) || defaultDashboardGrid();
+    savedMeals = base.some(item => item.id === 'meals');
+    return meal ? withMealsTile(base) : base;
+  };
+  let original = editorGrid(grid);
+  // Reset can make room for meals even when the initial grid fills all 96 rows.
+  const controls = meal && !original.some(item => item.id === 'meals') ? [...original, { id: 'meals' }] : original;
+  const names = Object.entries(widgetNames).filter(([id]) => controls.some(item => item.id === id));
+  for (const [id, name] of names) selected.add(new Option(name, id));
   tools.append(selected);
   const zoom = document.createElement('select');
   zoom.setAttribute('aria-label', 'Preview zoom');
@@ -257,15 +288,16 @@ export function createVisualGridEditor({ parent, grid, onChange, liveStage, conf
   shell.append(extra);
   shell.append(status);
   parent.append(shell);
-  let original = normalizeDashboardGrid(grid) || defaultDashboardGrid(), disabled = false, gesture = null, moved = false;
-  const available = Object.fromEntries(original.map(item => [item.id, ![...stage.children].find(node => node.dataset.gridWidget === item.id).hidden]));
-  const effectiveVisibility = next => Object.fromEntries(original.map(item => [item.id, item.id === 'calendar' || (next[item.id] !== false && available[item.id])]));
+  let disabled = false, gesture = null, moved = false;
+  const available = Object.fromEntries(controls.map(item => [item.id, !tileFor(item.id).hidden]));
+  const enabled = (cards, id) => id === 'meals' ? cards.meals === true : cards[id] !== false;
+  const effectiveVisibility = next => Object.fromEntries(original.map(item => [item.id, item.id === 'calendar' || (enabled(next, item.id) && available[item.id])]));
   const startingVisibility = effectiveVisibility(initialCards);
   let value = editingDashboardGrid(original, startingVisibility);
   const omitted = new Set(original.filter(item => !startingVisibility[item.id]).map(item => item.id));
   const tiles = new Map();
   const cleanup = [];
-  const panels = new Map(), eyes = new Map();
+  const panels = new Map(), eyes = new Map(), labels = new Map();
   let visibility = { ...initialCards }, openSettings = null;
   const visibilityList = document.createElement('div');
   visibilityList.className = 'grid-visibility-list';
@@ -273,7 +305,7 @@ export function createVisualGridEditor({ parent, grid, onChange, liveStage, conf
   visibilityTitle.textContent = 'Widgets';
   visibilityList.append(visibilityTitle);
   const visibilityButtons = new Map();
-  for (const [id, name] of Object.entries(widgetNames).filter(([id]) => id !== 'calendar')) {
+  for (const [id, name] of names.filter(([id]) => id !== 'calendar')) {
     const button = document.createElement('button');
     button.type = 'button';
     button.dataset.widgetRestore = id;
@@ -283,7 +315,7 @@ export function createVisualGridEditor({ parent, grid, onChange, liveStage, conf
     button.disabled = !available[id];
     button.onclick = () => {
       if (disabled || !available[id]) return;
-      const visible = visibility[id] === false;
+      const visible = !enabled(visibility, id);
       setCards({ ...visibility, [id]: visible });
       onVisibility(id, visible);
     };
@@ -495,15 +527,18 @@ export function createVisualGridEditor({ parent, grid, onChange, liveStage, conf
     const y = top ? Math.max(0, Math.min(item.y + item.h - 2, item.y + dy)) : item.y;
     return { x, y, w: left ? item.w + item.x - x : item.w + dx, h: top ? item.h + item.y - y : item.h + dy };
   }
-  for (const item of value) {
-    const tile = [...stage.children].find(node => node.dataset.gridWidget === item.id);
-    tile.classList.add('visual-grid-tile');
-    tile.dataset.widget = item.id;
+  let mealControls;
+  for (const item of controls) {
+    const tile = tileFor(item.id);
+    if (tile !== meal) {
+      tile.classList.add('visual-grid-tile');
+      tile.dataset.widget = item.id;
+    }
     tile.dataset.editorOmitted = String(omitted.has(item.id));
     const title = document.createElement('div');
     title.className = 'widget-edit-toolbar';
     const name = document.createElement('strong');
-    name.textContent = widgetNames[item.id];
+    name.textContent = widgetNames[item.id]; labels.set(item.id, name);
     const cog = document.createElement('button');
     cog.type = 'button';
     cog.className = 'widget-settings-toggle';
@@ -522,7 +557,7 @@ export function createVisualGridEditor({ parent, grid, onChange, liveStage, conf
       eye.onclick = event => {
         event.stopPropagation();
         if (disabled) return;
-        const visible = visibility[item.id] === false;
+        const visible = !enabled(visibility, item.id);
         setCards({ ...visibility, [item.id]: visible });
         onVisibility(item.id, visible);
       };
@@ -575,22 +610,72 @@ export function createVisualGridEditor({ parent, grid, onChange, liveStage, conf
     tile.prepend(title);
     const corners = ['top-left', 'top-right', 'bottom-left', 'bottom-right'].map(corner => handle(item, 'resize', corner));
     tile.append(...corners);
+    if (tile === meal) mealControls = { title, corners };
     cleanup.push(() => { title.remove(); settings.remove(); corners.forEach(node => node.remove()); tile.classList.remove('visual-grid-tile'); tile.style.removeProperty('order'); tile.removeAttribute('data-widget'); tile.removeAttribute('data-position'); tile.removeAttribute('data-widget-enabled'); tile.removeAttribute('data-editor-omitted'); });
     tiles.set(item.id, tile);
     panels.set(item.id, settings);
   }
   const observer = new ResizeObserver(fit);
   observer.observe(stage);
+  function syncMealControls() {
+    if (!tiles.has('meals')) return;
+    const hidden = meal.hidden || !original.some(item => item.id === 'meals');
+    available.meals = !hidden;
+    const button = visibilityButtons.get('meals');
+    button.disabled = disabled || hidden;
+    button.textContent = widgetNames.meals;
+    if (hidden) {
+      omitted.add('meals');
+      meal.dataset.editorOmitted = 'true';
+      if (openSettings?.id === 'meals') closeSettings();
+    } else if (meal.parentElement !== stage) {
+      meal.dataset.gridWidget = 'meals';
+      stage.append(meal);
+    }
+    const { title, corners } = mealControls;
+    if (hidden) {
+      title.remove();
+      for (const corner of corners) corner.remove();
+    } else if (!title.parentElement) {
+      meal.prepend(title);
+      meal.append(...corners);
+    }
+    meal.classList.toggle('visual-grid-tile', !hidden);
+    if (hidden) delete meal.dataset.widget;
+    else meal.dataset.widget = 'meals';
+    button.hidden = hidden;
+    const option = selected.querySelector('option[value="meals"]');
+    option.hidden = option.disabled = hidden;
+    if (hidden && selected.value === 'meals') selected.value = 'calendar';
+  }
+  syncMealControls();
+  const availability = new MutationObserver(() => {
+    for (const [id, button] of visibilityButtons) {
+      const tile = tiles.get(id);
+      if (id === 'meals' || available[id] === !tile.hidden) continue;
+      available[id] = !tile.hidden;
+      button.disabled = disabled || tile.hidden;
+      button.textContent = widgetNames[id] + (tile.hidden ? ' — unavailable' : '');
+      if (tile.hidden) {
+        omitted.add(id);
+        if (openSettings?.id === id) closeSettings();
+      }
+    }
+    syncMealControls();
+    setCards(visibility);
+    render();
+  });
+  for (const tile of tiles.values()) availability.observe(tile, { attributes: true, attributeFilter: ['hidden'] });
   function setCards(next) {
     let restored = false;
-    for (const id of omitted) if (next[id] !== false && available[id]) { omitted.delete(id); restored = true; }
+    for (const id of omitted) if (enabled(next, id) && available[id]) { omitted.delete(id); restored = true; }
     visibility = { ...next };
     if (restored) value = editingDashboardGrid(moved ? value : original, effectiveVisibility(next));
     for (const [id, tile] of tiles) {
       tile.dataset.editorOmitted = String(omitted.has(id));
-      const visible = id === 'calendar' || next[id] !== false;
+      const visible = id === 'calendar' || enabled(next, id);
       tile.dataset.widgetEnabled = String(visible);
-      tile.querySelector('.widget-edit-toolbar strong').textContent = `${widgetNames[id]}${visible ? '' : ' (hidden)'}`;
+      labels.get(id).textContent = `${widgetNames[id]}${visible ? '' : ' (hidden)'}`;
       const input = panels.get(id).querySelector('[data-widget-visible]');
       if (input) input.checked = visible;
       const eye = eyes.get(id);
@@ -606,9 +691,12 @@ export function createVisualGridEditor({ parent, grid, onChange, liveStage, conf
   }
   render();
   return {
-    value: () => value.map(item => ({ ...item })),
+    // Keep legacy saves at five widgets until meals are explicitly selected.
+    value: () => value.filter(item => item.id !== 'meals' || savedMeals || visibility.meals === true).map(item => ({ ...item })),
     update(next) {
-      original = normalizeDashboardGrid(next) || defaultDashboardGrid();
+      original = editorGrid(next);
+      syncMealControls();
+      for (const item of original) omitted.add(item.id);
       value = editingDashboardGrid(original, effectiveVisibility(visibility));
       moved = false;
       render();
@@ -634,6 +722,7 @@ export function createVisualGridEditor({ parent, grid, onChange, liveStage, conf
         target.visualViewport?.removeEventListener('resize', positionSettings);
         target.visualViewport?.removeEventListener('scroll', positionSettings);
       }
+      availability.disconnect();
       popoverSize.disconnect(); popover.remove();
       observer.disconnect(); cleanup.forEach(work => work()); stage.classList.remove('visual-grid-stage'); delete stage.dataset.gridPitchFrozen; shell.remove();
     },

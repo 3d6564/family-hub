@@ -1,17 +1,64 @@
 # AnyList connection
 
-Family Hub has its own small client for AnyList's unofficial list protocol. It
-does not require Home Assistant or another service. Treat this connection as
-experimental until it has been tested with your account. Automated tests use
-synthetic data, not an AnyList account.
+An adult can open **Settings → Connections → AnyList** and set up **Grocery
+Lists**, **Meal Plan**, or both. AnyList is the source of truth for both.
+Grocery changes sync back to AnyList. Meals are read-only.
 
-## Host setup
+AnyList starts enabled so existing grocery selections keep working. Turning
+it off hides both capabilities and stops automatic requests. Turning it back
+on resumes only the capabilities you had configured and enabled. Each has
+its own sync status. A failure in one leaves the other and unrelated calendars
+available.
+
+## Set up Meal Plan
+
+1. Follow [AnyList’s external calendar instructions](https://help.anylist.com/articles/meal-plan-icalendar-other-apps/)
+   to copy the private meal-plan subscription URL. The grocery login cannot
+   retrieve it. You can skip grocery setup entirely.
+2. Under **Meal Plan**, select the existing iCal calendar if you already saved
+   this subscription. Otherwise paste the URL over HTTPS, choose a calendar
+   name and color, and save. Enable Meal Plan. Family Hub links to that one
+   saved calendar so you only need to enter the URL once.
+3. In **Settings → Calendars**, choose the calendar color and visibility.
+   Hiding the calendar leaves Meal Plan enabled and the Home widget available.
+4. To show meals on Home, select **Edit layout → Layout options → Widgets**,
+   add the meals widget and save. For a paired display, start from
+   **Settings → Screens → Edit layout** for that screen. Only adults can save
+   layouts. The widget starts hidden.
+
+The widget covers today and the next seven days in the household time zone.
+All-day meals keep their calendar date. A day can have several meals or none.
+Family Hub shows the feed's names without guessing which meal is dinner.
+Make changes in AnyList and allow time for the subscription to refresh.
+
+An unconfigured plan needs a calendar. A disabled plan needs both switches on.
+Pending means the first result is still outstanding. An empty result means
+the feed loaded but had no meals in the date range. Stale meals come from
+the last successful refresh. Check its time before relying on them. If the
+feed is unavailable, check the subscription in AnyList and try again later.
+
+**Disable Meal Plan** to keep the calendar for later. **Removing Meal Plan**
+requires confirmation and deletes the linked calendar and its local cache,
+even if you linked a previously saved calendar. It leaves the plan in AnyList,
+grocery settings and other iCal and Google calendars intact.
+
+Signed-in household members and paired displays can read meal names and dates.
+Only adults manage connections. Keep the URL private and out of logs and
+screenshots. The server uses the existing iCal URL checks, timeout and size
+limits. Displays receive no subscription URL, tokens or account settings.
+Live subscription requirements, label formats and refresh timing remain
+unverified.
+
+## Grocery Lists host setup
+
+Grocery sync uses an experimental unofficial protocol. Verify it with your
+account before relying on it.
 
 Set `FAMILY_HUB_INTEGRATION_KEY` to a random 32-byte value encoded as 64 hexadecimal
 characters. For example, run `openssl rand -hex 32` locally and save the result in
 the host's private environment configuration. Do not paste the key into an issue,
 source file, or chat. The supplied Compose configuration passes this variable to
-the application. The connection stays unavailable when the key is missing or
+the application. Grocery sync stays unavailable when the key is missing or
 invalid; other Family Hub features keep working.
 
 Use HTTPS before entering an AnyList password. The password goes through Family
@@ -28,7 +75,7 @@ automatically re-encrypt existing tokens. Disconnect removes the connection and
 cache from the current database, not from older backups, and does not claim to
 revoke provider-side tokens.
 
-## Connect and use
+## Connect and use Grocery Lists
 
 1. Sign in as an adult. Open **Settings → Connections → AnyList**.
 2. Enter the AnyList account email and password, then select **Connect / reconnect**.
@@ -66,7 +113,7 @@ to FoodOn when reusing or redistributing them.
 Adding an item already present leaves an active item unchanged, or unchecks the
 matching completed item. It does not create another entry. Item matching for this
 reuse ignores letter case; changes and deletion use item IDs. Family Hub does
-not expose list creation, recipes, meal planning, or item renaming.
+not expose list creation, recipes, meal editing, or item renaming.
 
 Anyone who can check an item can add a note when creating it or select
 **Add note** or **Edit note** beside an existing item. To clear the note,
@@ -121,12 +168,13 @@ settings and tokens. You can change selected lists while disabled without
 contacting AnyList. Removed lists lose their cached items and fetch times;
 retained lists keep theirs.
 
-**Refresh available lists** is an explicit adult request
-that can still contact AnyList while disabled. **Reconnect** replaces the saved
+With the provider on, an adult can use **Refresh available lists** even when
+Grocery Lists is disabled. **Reconnect** replaces the saved
 account and clears selected lists after sign-in succeeds; select and enable
-lists again. **Disconnect AnyList** removes saved connection data and stops sync.
+lists again. Disconnecting groceries clears the local grocery credentials,
+selections and cached items. Meal Plan stays linked.
 
-## Limits and maintenance
+## Grocery protocol limits and maintenance
 
 - This is not an official AnyList API or OAuth connection. Provider changes can
   break authentication or list updates. Account subscription and sign-in-method

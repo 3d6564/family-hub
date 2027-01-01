@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { openDatabase } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { createSession } from '../src/auth.js';
-import { createAnyListClient } from '../src/anylist-client.js';
+import { AnyListError, createAnyListClient } from '../src/anylist-client.js';
 import { createAnyListConnector } from '../src/anylist.js';
 import { operationsType, userDataType } from '../src/anylist-protocol.js';
 
@@ -404,6 +404,9 @@ test('AnyList API permits paired-display add/check but restricts connection and 
   assert.equal((await request('/api/integrations/anylist', 'GET', null, 'device')).status, 403);
   assert.equal((await request('/api/integrations/anylist', 'GET', null, 'child')).status, 403);
   assert.equal((await request('/api/integrations/anylist/connect', 'POST', { email: 'adult@example.test', password: 'sample-password' }, 'device')).status, 403);
+  const toggle = '/api/integrations/anylist/provider';
+  for (const kind of ['device', 'child']) assert.equal((await request(toggle, 'PUT', { enabled: false }, kind)).status, 403);
+  assert.equal((await request(toggle, 'PUT', { enabled: false }, 'adult', { 'X-CSRF-Token': '' })).status, 403);
   let response = await request('/api/integrations/anylist/connect', 'POST', { email: 'adult@example.test', password: 'sample-password' });
   assert.equal(response.status, 200); assert.equal(JSON.stringify(await response.json()).includes('sample-access'), false);
   assert.equal((await request('/api/integrations/anylist', 'PUT', { enabled: true, listId: 'groceries' })).status, 200);
@@ -509,9 +512,70 @@ test('multiple-list migration preserves a disabled 0.4.0 selection and its cache
     const items = JSON.stringify([{ id: 'rice', name: 'Rice', quantity: '2', quantityUnit: 'kg', checked: false }]);
     db.prepare('INSERT INTO anylist_connections(household_id,credentials,enabled,list_id,list_name,items_json,last_success_at) VALUES (?,?,?,?,?,?,?)').run(1, 'synthetic-encrypted-record', 0, 'groceries', 'Groceries', items, '2026-11-10T12:00:00Z');
     db.exec(fs.readFileSync(new URL('027_anylist_multiple_lists.sql', directory), 'utf8'));
+    for (const file of fs.readdirSync(directory).filter(name => name.endsWith('.sql') && name >= '028_').sort()) db.exec(fs.readFileSync(new URL(file, directory), 'utf8'));
+    const upgraded = createAnyListConnector(db, { key }).settings(1);
+    assert.equal(upgraded.providerEnabled, true);
+    assert.equal(upgraded.enabled, false);
+    assert.deepEqual(upgraded.listIds, ['groceries']);
     const saved = db.prepare('SELECT * FROM anylist_selected_lists WHERE household_id=1').get();
     assert.equal(saved.list_id, 'groceries'); assert.equal(saved.list_name, 'Groceries');
     assert.equal(saved.items_json, items); assert.equal(saved.last_success_at, '2026-11-10T12:00:00Z');
     assert.equal(db.prepare('SELECT enabled FROM anylist_connections WHERE household_id=1').get().enabled, 0);
   } finally { db.close(); }
+});
+
+test('provider toggle gates queued grocery operations and preserves capability choices', async t => {
+  const db = openDatabase(':memory:'); t.after(() => db.close());
+  const home = Number(db.prepare("INSERT INTO households(name,timezone) VALUES ('Sample','UTC')").run().lastInsertRowid);
+  const { state, factory } = fakeProvider(), notifications = [];
+  const lastSuccessAt = '2026-11-10T12:00:00Z';
+  const connector = createAnyListConnector(db, { key, clientFactory: factory,
+    mealStatus: () => ({ state: 'stale', lastSuccessAt }), notifyProvider: id => notifications.push(id) });
+  assert.equal(connector.settings(home).providerEnabled, true);
+  assert.equal(connector.settings(home).mealPlan.state, 'unconfigured');
+  await assert.rejects(connector.setProvider(home, 0), /whether to enable/);
+  await connector.connect(home, 'adult@example.test', 'sample-password');
+  await connector.configure(home, 'groceries', true);
+  const feed = Number(db.prepare("INSERT INTO calendar_feeds(household_id,name,url,color) VALUES (?,'Meals','https://example.test/meals','#abcdef')").run(home).lastInsertRowid);
+  db.prepare('INSERT INTO anylist_capabilities(household_id,meal_feed_id,meal_enabled) VALUES (?,?,1)').run(home, feed);
+  const calls = state.calls.length;
+  const [off, snapshot] = await Promise.all([connector.setProvider(home, false), connector.read(home, true)]);
+  assert.equal(off.enabled, true);
+  assert.equal(off.providerEnabled, false);
+  assert.deepEqual(off.mealPlan, { feedId: feed, enabled: true, state: 'disabled', lastSuccessAt });
+  assert.deepEqual(snapshot.lists, []);
+  await assert.rejects(connector.mutate(home, 'add', { name: 'Eggs' }), /disabled/);
+  await assert.rejects(connector.refreshCatalog(home), /disabled/);
+  await connector.configure(home, 'groceries', false);
+  assert.equal(state.calls.length, calls);
+  const on = await connector.setProvider(home, true);
+  assert.equal(on.enabled, false);
+  assert.deepEqual(on.listIds, ['groceries']);
+  assert.deepEqual(on.mealPlan, { feedId: feed, enabled: true, state: 'stale', lastSuccessAt });
+  assert.deepEqual(notifications, [home, home]);
+  await connector.disconnect(home);
+  assert.deepEqual(connector.settings(home).mealPlan, on.mealPlan);
+  db.prepare('DELETE FROM calendar_feeds WHERE id=? AND household_id=?').run(feed, home);
+  assert.deepEqual(connector.settings(home).mealPlan, { feedId: null, enabled: false, state: 'unconfigured', lastSuccessAt: null });
+});
+
+test('re-enabling AnyList refreshes a selection changed while off and marks rejected writes stale', async t => {
+  const db = openDatabase(':memory:'); t.after(() => db.close());
+  const home = Number(db.prepare("INSERT INTO households(name,timezone) VALUES ('Sample','UTC')").run().lastInsertRowid);
+  const { state, factory } = fakeProvider();
+  const connector = createAnyListConnector(db, { key, clientFactory: options => ({
+    ...factory(options), async change() { throw new AnyListError('Reconnect', 409); },
+  }) });
+  await connector.connect(home, 'adult@example.test', 'sample-password');
+  await connector.configure(home, 'groceries', true);
+  await connector.setProvider(home, false);
+  const calls = state.calls.length;
+  await assert.rejects(connector.connect(home, 'adult@example.test', 'sample-password'), /disabled/);
+  await connector.configure(home, ['other'], true);
+  assert.equal(state.calls.length, calls);
+  await connector.setProvider(home, true);
+  assert.equal((await connector.read(home)).items[0]?.id, 'other-item');
+  await assert.rejects(connector.mutate(home, 'check', { id: 'other-item', checked: true }), /Reconnect/);
+  assert.equal(connector.settings(home).state, 'error');
+  assert.equal((await connector.read(home)).stale, true);
 });

@@ -128,3 +128,19 @@ body[data-view="lists"] #app .layout { max-width: 1500px; }
 .reward-dialog{width:min(460px,calc(100% - 28px))}
 .reward-dialog .muted{margin:0}
 @media(max-width:700px){.ledger-adjust{grid-template-columns:1fr;gap:12px}.token-ledger .ledger-summary{grid-template-columns:1fr}.token-ledger .ledger-summary div+div{border-left:0;border-top:1px solid var(--line)}}
+
+#anylist-integration .anylist-capability,
+#anylist-meals-new {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+#anylist-integration .anylist-capability {
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+}
+#anylist-integration h5 { font-size: 1rem; }
+#anylist-integration :is(form, label, select, input, fieldset) { min-width: 0; max-width: 100%; }
+#anylist-meals-form:has(option:checked:not([value=""])) #anylist-meals-new { display: none; }
+#anylist-meals-new input[type="color"] { min-height: 44px; }
+#anylist-meals-remove { justify-self: start; }

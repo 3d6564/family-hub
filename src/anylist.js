@@ -31,8 +31,15 @@ function unseal(value, key, householdId) {
   } catch { throw new AnyListError('AnyList credentials cannot be opened. Ask the host owner to restore the encryption key, or ask an adult to reconnect.', 409); }
 }
 
+/** Return the household's saved capability choices, including defaults for existing households. */
+export function anyListCapabilities(db, householdId) {
+  const row = db.prepare('SELECT provider_enabled,meal_feed_id,meal_enabled FROM anylist_capabilities WHERE household_id=?').get(householdId);
+  return { providerEnabled: row?.provider_enabled !== 0,
+    mealPlan: { feedId: row?.meal_feed_id ?? null, enabled: !!row?.meal_feed_id && !!row.meal_enabled } };
+}
+
 /** Keep AnyList credentials, selected-list cache, and serialized provider operations household-scoped. */
-export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGRATION_KEY, clientFactory = createAnyListClient, notify = () => {} } = {}) {
+export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGRATION_KEY, clientFactory = createAnyListClient, notify = () => {}, notifyProvider = () => {}, mealStatus = () => null } = {}) {
   const queues = new Map(), attempts = new Map();
   const selectedFor = householdId => db.prepare('SELECT * FROM anylist_selected_lists WHERE household_id=? ORDER BY sort_order,list_id').all(householdId);
   const rowFor = householdId => db.prepare('SELECT * FROM anylist_connections WHERE household_id=?').get(householdId);
@@ -46,6 +53,14 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
     const result = queue.tail.then(work);
     queue.tail = result.catch(() => {});
     try { return await result; } finally { if (--queue.count === 0) queues.delete(householdId); }
+  }
+
+  function providerEnabled(householdId) {
+    return anyListCapabilities(db, householdId).providerEnabled;
+  }
+
+  function requireProvider(householdId) {
+    if (!providerEnabled(householdId)) throw new AnyListError('AnyList is disabled. Ask an adult to enable it.', 409);
   }
 
   function client(householdId, row) {
@@ -92,14 +107,17 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
 
   function settings(householdId) {
     const row = rowFor(householdId), attempt = attempts.get(householdId), selected = selectedFor(householdId);
-    return { keyReady, connected: !!row, enabled: !!row?.enabled, listId: selected[0]?.list_id || '', listIds: selected.map(list => list.list_id), lists: row ? JSON.parse(row.lists_json) : [],
+    const { providerEnabled, mealPlan } = anyListCapabilities(db, householdId);
+    const status = mealPlan.feedId === null ? null : mealStatus(householdId);
+    const state = mealPlan.feedId === null ? 'unconfigured' : !providerEnabled || !mealPlan.enabled ? 'disabled' : status?.state ?? 'pending';
+    return { providerEnabled, mealPlan: { ...mealPlan, state, lastSuccessAt: status?.lastSuccessAt ?? null }, keyReady, connected: !!row, enabled: !!row?.enabled, listId: selected[0]?.list_id || '', listIds: selected.map(list => list.list_id), lists: row ? JSON.parse(row.lists_json) : [],
       source: 'AnyList', lastSuccessAt: row?.last_success_at || null,
-      state: !row ? 'unconfigured' : !row.enabled ? 'disabled' : attempt?.failed || selected.some(list => list.unavailable) ? 'error' : 'ok' };
+      state: !row ? 'unconfigured' : !providerEnabled || !row.enabled ? 'disabled' : attempt?.failed || selected.some(list => list.unavailable) ? 'error' : 'ok' };
   }
 
   function snapshot(householdId) {
     const row = rowFor(householdId), attempt = attempts.get(householdId);
-    const selected = row?.enabled ? selectedFor(householdId) : [];
+    const selected = row?.enabled && providerEnabled(householdId) ? selectedFor(householdId) : [];
     const lists = selected.map(list => {
       const cachedItems = JSON.parse(list.items_json), pending = cachedItems.some(item => item.syncPending === true);
       return { id: list.list_id, name: list.list_name, items: visibleItems(cachedItems), lastSuccessAt: list.last_success_at,
@@ -109,12 +127,10 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
     return { enabled: !!first, lists, name: first?.name || '', items: first?.items || [], stale: first?.stale || false, lastSuccessAt: first?.lastSuccessAt || null };
   }
 
-  async function fetchLists(householdId, row) {
-    try {
-      const lists = await client(householdId, row).lists();
-      cache(householdId, row, lists);
-      return lists;
-    } catch (error) {
+  // Provider auth failures use 409 too. Keep local validation conflicts out of sync status.
+  async function providerRequest(householdId, request) {
+    try { return await request(); }
+    catch (error) {
       attempts.set(householdId, { at: Date.now(), failed: true });
       throw error;
     }
@@ -122,15 +138,30 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
 
   return {
     settings,
+    setProvider(householdId, enabled) { return exclusive(householdId, async () => {
+      if (typeof enabled !== 'boolean') throw new AnyListError('Choose whether to enable AnyList.', 400);
+      if (enabled === providerEnabled(householdId)) return settings(householdId);
+      db.prepare(`INSERT INTO anylist_capabilities(household_id,provider_enabled) VALUES (?,?)
+        ON CONFLICT(household_id) DO UPDATE SET provider_enabled=excluded.provider_enabled`).run(householdId, Number(enabled));
+      // A selection may have changed while provider reads were suspended.
+      if (enabled) attempts.delete(householdId);
+      notify(householdId);
+      await notifyProvider(householdId);
+      return settings(householdId);
+    }); },
     read(householdId, force = false) { return exclusive(householdId, async () => {
       const row = rowFor(householdId), attempt = attempts.get(householdId);
       const due = !attempt || Date.now() - attempt.at >= (force ? 5000 : refreshMs);
-      if (row?.enabled && selectedFor(householdId).length && due) {
-        try { await fetchLists(householdId, row); } catch { /* Keep the last selected-list cache available during provider failure. */ }
+      if (row?.enabled && due && providerEnabled(householdId) && selectedFor(householdId).length) {
+        try {
+          const lists = await providerRequest(householdId, () => client(householdId, row).lists());
+          cache(householdId, row, lists);
+        } catch { /* Keep the last selected-list cache available during provider failure. */ }
       }
       return snapshot(householdId);
     }); },
     connect(householdId, email, password) { return exclusive(householdId, async () => {
+      requireProvider(householdId);
       encryptionKey(key);
       if (typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254 || typeof password !== 'string' || !password || password.length > 4096) throw new AnyListError('Enter your AnyList email and password.', 400);
       // A reconnect replaces the account and clears old list data only after login and fetch succeed.
@@ -156,7 +187,8 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
       // A scalar selection is still accepted from 0.4.0 clients.
       const ids = listIds === undefined || listIds === '' ? previous.map(list => list.list_id) : typeof listIds === 'string' ? [listIds] : listIds;
       if (typeof enabled !== 'boolean' || !Array.isArray(ids) || ids.length > 200 || ids.some(id => !idText(id)) || new Set(ids).size !== ids.length || (enabled && !ids.length)) throw new AnyListError('Select available lists and choose whether to enable them.', 400);
-      const lists = enabled ? await client(householdId, row).lists() : JSON.parse(row.lists_json);
+      const fetch = enabled && providerEnabled(householdId);
+      const lists = fetch ? await providerRequest(householdId, () => client(householdId, row).lists()) : JSON.parse(row.lists_json);
       if (ids.some(id => !lists.some(list => list.id === id) && (enabled || !previous.some(list => list.list_id === id)))) throw new AnyListError('Select an available AnyList list.', 400);
       db.transaction(() => {
         db.prepare('DELETE FROM anylist_selected_lists WHERE household_id=?').run(householdId);
@@ -166,7 +198,7 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
           insert.run(householdId, id, list?.name || old.list_name, order, old?.items_json || '[]', old?.last_success_at || null, old?.unavailable || 0);
         });
         db.prepare('UPDATE anylist_connections SET enabled=? WHERE household_id=?').run(enabled ? 1 : 0, householdId);
-        if (enabled) cache(householdId, row, lists);
+        if (fetch) cache(householdId, row, lists);
         else syncLegacy(householdId);
       })();
       notify(householdId); return settings(householdId);
@@ -174,8 +206,9 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
     refreshCatalog(householdId) { return exclusive(householdId, async () => {
       const row = rowFor(householdId);
       if (!row) throw new AnyListError('Connect AnyList first.', 409);
+      requireProvider(householdId);
       // Discovery must still work when a previously selected list has been removed.
-      const lists = await client(householdId, row).lists();
+      const lists = await providerRequest(householdId, () => client(householdId, row).lists());
       db.prepare('UPDATE anylist_connections SET lists_json=? WHERE household_id=?').run(JSON.stringify(lists.map(({ id, name }) => ({ id, name }))), householdId);
       return settings(householdId);
     }); },
@@ -185,6 +218,7 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
     }); },
     mutate(householdId, action, input) { return exclusive(householdId, async () => {
       const row = rowFor(householdId);
+      requireProvider(householdId);
       if (!row?.enabled || !selectedFor(householdId).length) throw new AnyListError('The AnyList list is disabled. Ask an adult to enable it.', 409);
       const listId = input.listId === undefined ? selectedFor(householdId)[0].list_id : input.listId;
       if (!idText(listId) || !selectedFor(householdId).some(list => list.list_id === listId)) throw new AnyListError('This list is not shared. Refresh Lists or ask an adult to select it.', 404);
@@ -193,11 +227,12 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
         throw new AnyListError('Send a note of up to 10,000 characters separately from a check change.', 400);
       }
       if (action === 'check' && notes !== undefined) action = 'notes';
-      const provider = client(householdId, row);
       try {
-        let lists;
-        try { lists = await provider.lists(); }
-        catch (error) { attempts.set(householdId, { at: Date.now(), failed: true }); throw error; }
+        let provider;
+        const lists = await providerRequest(householdId, () => {
+          provider = client(householdId, row);
+          return provider.lists();
+        });
         cache(householdId, row, lists);
         const selected = lists.find(list => list.id === listId);
         if (!selected) throw new AnyListError('This AnyList list is unavailable. Ask an adult to check the selection.', 409);
@@ -248,7 +283,7 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
           storeItems([...selected.items, { ...item, syncPending: 'uncertain', operationId, sentAt: Date.now() }]);
         }
         try {
-          await provider.change(listId, action, item, { operationId, originalValue });
+          await providerRequest(householdId, () => provider.change(listId, action, item, { operationId, originalValue }));
         } catch (error) {
           if (action === 'add' && error instanceof AnyListError && error.status < 500) storeItems(retry ? [...selected.items, retry] : selected.items);
           throw error;
@@ -256,7 +291,7 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
         if (action === 'notes' || (action === 'add' && (notes || retry))) {
           // Keep the draft private until the provider returns it. Reconcile even
           // on a mismatch, before reporting failure to the editing client.
-          const fresh = await provider.lists();
+          const fresh = await providerRequest(householdId, () => provider.lists());
           const confirmed = fresh.find(list => list.id === listId)?.items.find(entry => entry.id === item.id);
           cache(householdId, row, fresh);
           if (!confirmed || confirmed.notes !== item.notes) {
@@ -293,6 +328,7 @@ export function mountAnyList(app, db, options) {
   const home = req => req.auth.household_id;
   app.get('/api/integrations/anylist', requireAdult, route((req, res) => res.json(connector.settings(home(req)))));
   app.post('/api/integrations/anylist/connect', requireAdult, route(async (req, res) => res.json(await connector.connect(home(req), req.body.email, req.body.password))));
+  app.put('/api/integrations/anylist/provider', requireAdult, route(async (req, res) => res.json(await connector.setProvider(home(req), req.body?.enabled))));
   app.put('/api/integrations/anylist', requireAdult, route(async (req, res) => res.json(await connector.configure(home(req), req.body.listIds ?? req.body.listId, req.body.enabled))));
   app.post('/api/integrations/anylist/refresh', requireAdult, route(async (req, res) => res.json(await connector.refreshCatalog(home(req)))));
   app.delete('/api/integrations/anylist', requireAdult, route(async (req, res) => { await connector.disconnect(home(req)); res.status(204).end(); }));
@@ -303,4 +339,5 @@ export function mountAnyList(app, db, options) {
   app.post('/api/lists/anylist/items', route(async (req, res) => res.json(await connector.mutate(home(req), 'add', { name: req.body.name, notes: req.body.notes }))));
   app.patch('/api/lists/anylist/items/:id', route(async (req, res) => res.json(await connector.mutate(home(req), 'check', { id: req.params.id, checked: req.body.checked, notes: req.body.notes, previousNotes: req.body.previousNotes }))));
   app.delete('/api/lists/anylist/items/:id', requireAdult, route(async (req, res) => res.json(await connector.mutate(home(req), 'delete', { id: req.params.id }))));
+  return connector;
 }

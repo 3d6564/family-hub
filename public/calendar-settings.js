@@ -16,7 +16,7 @@ const validColor = value => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(
 
 /** Manage saved iCal and Google calendars in one household-scoped settings view. */
 export function createCalendarSettings({ api, settingsForms, getMe, onEventsChanged = async () => {} }) {
-  let feeds = [];
+  let feeds = [], loadRevision = 0;
   let google = null;
   let googleError = '';
   let card, dialog, inventory, feedForm, googleSource, typePicker, typeBack, googlePopup;
@@ -208,11 +208,18 @@ export function createCalendarSettings({ api, settingsForms, getMe, onEventsChan
   }
 
   async function load() {
-    feeds = await api('/api/calendar/feeds');
+    const version = ++loadRevision;
+    const sources = await api('/api/calendar/feeds');
+    if (version !== loadRevision) return feeds;
+    feeds = sources;
+    document.dispatchEvent(new CustomEvent('calendar-sources', { detail: feeds.map(({ id, name }) => ({ id, name })) }));
     try {
-      google = await api('/api/integrations/google-calendar');
+      const result = await api('/api/integrations/google-calendar');
+      if (version !== loadRevision) return feeds;
+      google = result;
       googleError = '';
     } catch (error) {
+      if (version !== loadRevision) return feeds;
       googleError = error.message;
     }
     renderInventory();
@@ -273,7 +280,7 @@ export function createCalendarSettings({ api, settingsForms, getMe, onEventsChan
   function renderAvailableGoogleCalendars() {
     const form = $('#google-calendar-form', googleSource);
     const options = $('#google-calendar-options', googleSource);
-    if (!form || !options || !google) return;
+    if (!form || !options || !google || settingsForms.dirty(form) || settingsForms.busy(form)) return;
     const available = google.calendars.filter(calendar => !calendar.selected);
     options.replaceChildren();
     for (const calendar of available) {
@@ -616,6 +623,10 @@ export function createCalendarSettings({ api, settingsForms, getMe, onEventsChan
     }
     if (notice) inventory.before(notice);
 
+    document.addEventListener('anylist-calendar-change', async () => {
+      try { await load(); await onEventsChanged(); }
+      catch { setMessage($('[data-settings-load="feeds"]', card) || $('#calendar-status-refresh', card), 'Calendar update failed. Refresh Calendars to retry.', true); }
+    });
     $('#calendar-add-button', card).addEventListener('click', showAddDialog);
     $('#calendar-status-refresh', card).addEventListener('click', async event => {
       const button = event.currentTarget;
@@ -691,7 +702,11 @@ export function createCalendarSettings({ api, settingsForms, getMe, onEventsChan
       if (!confirm('Disconnect Google Calendar? Its saved calendars will be removed from Family Hub. Google events will not be changed.')) return;
       const button = event.currentTarget;
       button.disabled = true;
-      try { await api('/api/integrations/google-calendar', { method: 'DELETE' }); await load(); }
+      try {
+        if (!settingsForms.guard($('#google-calendar-form', googleSource))) return;
+        await api('/api/integrations/google-calendar', { method: 'DELETE' });
+        await load();
+      }
       catch (error) { setMessage($('#google-calendar-status', googleSource), error.message, true); }
       finally { button.disabled = false; }
     });

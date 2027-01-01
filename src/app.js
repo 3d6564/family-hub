@@ -12,7 +12,8 @@ import { adjustTokenBalance, recordRewardAward, reverseTokenTransaction, rewardP
 import { releaseInfo } from './release.js';
 import { createUpdateChecker } from './updates.js';
 import { currentForecast, fetchWeather, weatherProviderIds, weatherRefreshMinutes } from './weather.js';
-import { mountAnyList } from './anylist.js';
+import { createMeals } from './meals.js';
+import { anyListCapabilities, mountAnyList } from './anylist.js';
 import { createGoogleCalendarConnector, mountGoogleCalendar, mountGoogleCalendarCallback } from './google-calendar.js';
 import { normalizeDashboardLayout } from '../public/dashboard-layout.js';
 
@@ -116,7 +117,7 @@ export function createApp(db, dependencies = {}) {
   }
   function enabledFeedMatches(householdId, feed) {
     const current = db.prepare('SELECT name,url,color,enabled FROM calendar_feeds WHERE id=? AND household_id=?').get(feed.id, householdId);
-    return !!current?.enabled && current.name === feed.name && current.url === feed.url && current.color === feed.color;
+    return !!current?.enabled && meals.allowed(householdId, feed.id) && current.name === feed.name && current.url === feed.url && current.color === feed.color;
   }
   const googleCalendar = createGoogleCalendarConnector(db, {
     key: dependencies.integrationKey,
@@ -219,7 +220,19 @@ export function createApp(db, dependencies = {}) {
   const auth = authenticate(db);
   mountGoogleCalendarCallback(app, googleCalendar);
   app.use('/api', auth, csrf);
-  mountAnyList(app, db, { key: dependencies.integrationKey, clientFactory: dependencies.anylistClientFactory, notify: householdId => emit(householdId, 'lists') });
+  const meals = createMeals(db, dependencies.fetchFeedEvents || fetchFeedEvents, (home, id) => {
+    if (id) {
+      clearCalendarEventCache(home, id);
+      calendarAttempts.get(home)?.delete(id);
+    }
+    emit(home, 'calendar');
+  });
+  const anyList = mountAnyList(app, db, {
+    key: dependencies.integrationKey, clientFactory: dependencies.anylistClientFactory,
+    notify: home => emit(home, 'lists'), mealStatus: meals.status,
+    notifyProvider: home => meals.invalidate(home, anyListCapabilities(db, home).mealPlan.feedId)
+  });
+  meals.mount(app, anyList);
   mountGoogleCalendar(app, googleCalendar);
   app.get('/api/me', (req, res) => {
     const household = db.prepare('SELECT id,name,display_title displayTitle,timezone,week_starts_on weekStartsOn,dim_enabled dimEnabled,dim_start dimStart,dim_end dimEnd,theme,token_board_enabled tokenBoardEnabled,routine_morning_start routineMorningStart,routine_afternoon_start routineAfternoonStart,routine_bedtime_start routineBedtimeStart FROM households WHERE id=?').get(req.auth.household_id);
@@ -777,14 +790,18 @@ export function createApp(db, dependencies = {}) {
       clearCalendarEventCache(req.auth.household_id, feed.id);
     }
     if (validation.url !== feed.url) calendarAttempts.get(req.auth.household_id)?.delete(feed.id);
-    emit(req.auth.household_id, 'calendar'); res.json({ ok: true });
+    if (validation.url !== feed.url && anyListCapabilities(db, req.auth.household_id).mealPlan.feedId === feed.id) meals.invalidate(req.auth.household_id, feed.id);
+    else emit(req.auth.household_id, 'calendar');
+    res.json({ ok: true });
   });
   app.delete('/api/calendar/feeds/:id', requireAdult, (req, res) => {
+    const linked = anyListCapabilities(db, req.auth.household_id).mealPlan.feedId === Number(req.params.id);
     const result = db.prepare('DELETE FROM calendar_feeds WHERE id=? AND household_id=?').run(req.params.id, req.auth.household_id);
     if (!result.changes) return res.status(404).json({ error: 'Calendar feed not found.' });
     calendarAttempts.get(req.auth.household_id)?.delete(Number(req.params.id));
-    clearCalendarEventCache(req.auth.household_id, Number(req.params.id));
-    emit(req.auth.household_id, 'calendar'); res.status(204).end();
+    if (linked) meals.invalidate(req.auth.household_id, Number(req.params.id));
+    else { clearCalendarEventCache(req.auth.household_id, Number(req.params.id)); emit(req.auth.household_id, 'calendar'); }
+    res.status(204).end();
   });
   app.put('/api/calendar/feed-order', requireAdult, (req, res) => {
     if (!reorder(db, 'calendar_feeds', req.auth.household_id, req.body.ids || [])) return res.status(400).json({ error: 'The calendar order must include every calendar once.' });
@@ -795,12 +812,15 @@ export function createApp(db, dependencies = {}) {
     if (!timeMin || !timeMax || Number.isNaN(Date.parse(timeMin)) || Number.isNaN(Date.parse(timeMax))) return res.status(400).json({ error: 'Valid from and to times are required.' });
     const from = new Date(timeMin), to = new Date(timeMax);
     if (from >= to || to - from > 62 * 86400000) return res.status(400).json({ error: 'Calendar range must be positive and no longer than 62 days.' });
+    const linkedId = anyListCapabilities(db, req.auth.household_id).mealPlan.feedId;
     const feeds = db.prepare('SELECT id,name,url,color,sort_order FROM calendar_feeds WHERE household_id=? AND enabled=1 ORDER BY sort_order,id').all(req.auth.household_id);
     const events = db.prepare('SELECT id,title,starts_at FROM local_reminders WHERE household_id=? AND starts_at>=? AND starts_at<? ORDER BY starts_at').all(req.auth.household_id, timeMin, timeMax).map((event) => ({ event: { id: `local:${event.id}`, title: event.title, start: { dateTime: event.starts_at }, end: null, color: null, calendar: 'Family Hub', source: 'local reminder' }, order: -1 }));
     const errors = [];
     const statuses = calendarAttempts.get(req.auth.household_id) || new Map();
     calendarAttempts.set(req.auth.household_id, statuses);
     for (const feed of feeds) {
+      feed.mealPlan = feed.id === linkedId;
+      if (!enabledFeedMatches(req.auth.household_id, feed)) continue;
       const lastAttemptAt = new Date().toISOString();
       const cacheKey = `${req.auth.household_id}:${feed.id}:${from.toISOString()}:${to.toISOString()}`;
       try {
@@ -811,7 +831,7 @@ export function createApp(db, dependencies = {}) {
         }
         const lastSuccessAt = new Date().toISOString();
         saveCalendarEventCache(cacheKey, feedEvents, lastSuccessAt);
-        for (const event of feedEvents) events.push({ event, order: feed.sort_order });
+        for (const event of feedEvents) events.push({ event, feed, order: feed.sort_order });
         statuses.set(feed.id, { state: 'ok', lastAttemptAt, lastSuccessAt });
       } catch {
         if (!enabledFeedMatches(req.auth.household_id, feed)) {
@@ -820,7 +840,7 @@ export function createApp(db, dependencies = {}) {
         }
         const cached = getCachedCalendarEvents(cacheKey);
         statuses.set(feed.id, { state: 'error', lastAttemptAt, lastSuccessAt: statuses.get(feed.id)?.lastSuccessAt || null });
-        if (cached) for (const event of cached.events) events.push({ event, order: feed.sort_order });
+        if (cached) for (const event of cached.events) events.push({ event, feed, order: feed.sort_order });
         const recovery = cached
           ? cached.events.length
             ? `Showing saved events. Last successful refresh was ${cached.lastSuccessAt}.`
@@ -833,7 +853,18 @@ export function createApp(db, dependencies = {}) {
     events.push(...google.events.map((event, index) => ({ event, order: feeds.length + index })));
     errors.push(...google.errors);
     events.sort((a, b) => Date.parse(a.event.start.dateTime || a.event.start.date) - Date.parse(b.event.start.dateTime || b.event.start.date) || a.order - b.order);
-    res.json({ events: events.map(({ event }) => event), errors });
+    const visible = new Set(feeds.filter(feed => enabledFeedMatches(req.auth.household_id, feed)));
+    const { mealPlan } = anyListCapabilities(db, req.auth.household_id);
+    const mealTimezone = mealPlan.feedId && db.prepare('SELECT timezone FROM households WHERE id=?').get(req.auth.household_id).timezone;
+    const output = events.filter(({ feed }) => !feed || visible.has(feed)).map(({ event, feed }) => {
+      if (!feed || feed.id !== mealPlan.feedId) return event;
+      // Provider UIDs and extended event fields may contain private subscription metadata.
+      const id = crypto.createHash('sha256').update(String(event.id)).digest('hex');
+      return { id: feed.id + ':' + id, title: event.title, start: event.start, end: event.end,
+        calendar: feed.name, color: feed.color, source: 'ical', mealTimezone };
+    });
+    const visibleIds = new Set([...visible].map(feed => feed.id));
+    res.json({ events: output, errors: errors.filter(error => !error.feedId || visibleIds.has(error.feedId)) });
   }));
 
   app.use(express.static(publicDir, { etag: true, maxAge: 0, setHeaders: (res) => { res.set('Cache-Control', 'no-cache'); } }));

@@ -73,15 +73,21 @@ function eventValue(event, start, end, id, feed) {
 
 /** Parse VEVENT records and expand recurrence only inside the requested range. */
 export function parseFeedEvents(data, feed, from, to, parser = ical.sync.parseICS) {
+  // A login page or truncated download is a failed refresh, not an empty menu.
+  if (feed.mealPlan && (!/^BEGIN:VCALENDAR\s*$/im.test(data) || !/^END:VCALENDAR\s*$/im.test(data))) {
+    throw new Error('Invalid meal calendar.');
+  }
   const parsed = parser(data), events = [];
   for (const item of Object.values(parsed)) {
     if (item?.type !== 'VEVENT' || !item.start) continue;
+    if (feed.mealPlan && item.status === 'CANCELLED') continue;
     const duration = new Date(item.end || item.start) - new Date(item.start);
     const starts = item.rrule ? item.rrule.between(from, to, true) : [new Date(item.start)];
     for (const occurrence of starts) {
       const key = occurrence.toISOString().slice(0, 10);
       if (item.exdate && Object.values(item.exdate).some((date) => new Date(date).getTime() === occurrence.getTime())) continue;
       const override = item.recurrences?.[key] || item;
+      if (feed.mealPlan && override.status === 'CANCELLED') continue;
       const start = override === item ? occurrence : new Date(override.start);
       const end = override === item ? new Date(occurrence.getTime() + duration) : new Date(override.end || override.start);
       if (end > from && start < to) events.push(eventValue(override, start, end, `${item.uid || 'event'}:${start.toISOString()}`, feed));
