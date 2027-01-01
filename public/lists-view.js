@@ -147,7 +147,7 @@ export function createListsView({ api, settingsForms, getMe }) {
   function createNoteEditor(listId) {
     const form = document.createElement('form'), label = document.createElement('label');
     const field = noteField(), save = document.createElement('button'), cancel = document.createElement('button');
-    let current;
+    let current, submitted;
     form.className = 'list-note-editor'; form.hidden = true;
     save.type = 'submit'; save.textContent = 'Save note';
     cancel.type = 'button'; cancel.className = 'cancel-note'; cancel.textContent = 'Cancel';
@@ -155,10 +155,20 @@ export function createListsView({ api, settingsForms, getMe }) {
     warning.setAttribute('role', 'status');
     const resolve = document.createElement('button');
     resolve.type = 'button'; resolve.className = 'review-note'; resolve.textContent = 'Keep my draft for saving';
+    warning.style.maxHeight = '25vh';
+    warning.style.overflowY = 'auto';
+    warning.tabIndex = 0;
     warning.style.whiteSpace = 'pre-wrap';
     warning.style.overflowWrap = 'anywhere';
     label.append(field); form.append(warning, resolve, label, save, cancel);
-    function reconcile(latest) {
+    function reconcile(latest, fresh = false) {
+      if (fresh && latest && submitted === field.value && submitted === latest.notes) {
+        const restore = form.contains(document.activeElement);
+        const id = current.id;
+        close();
+        if (restore) returnTarget(id)?.focus();
+        return;
+      }
       const focused = document.activeElement;
       const conflict = !!latest && latest.notes !== current.notes;
       save.hidden = !latest || conflict;
@@ -175,7 +185,7 @@ export function createListsView({ api, settingsForms, getMe }) {
         field.focus({ preventScroll: true });
       } : null;
       if ((focused === save && save.hidden) || (focused === resolve && resolve.hidden)) {
-        (conflict ? resolve : field).focus({ preventScroll: true });
+        (conflict ? resolve : field).focus();
       }
     }
     function returnTarget(id) {
@@ -183,7 +193,7 @@ export function createListsView({ api, settingsForms, getMe }) {
       return panel && ([...panel.items.querySelectorAll('[data-note-item]')].find(button => button.dataset.noteItem === id) || panel.input);
     }
     function close() {
-      current = undefined; field.value = ''; form.hidden = true;
+      current = submitted = undefined; field.value = ''; form.hidden = true;
     }
     cancel.onclick = () => {
       const target = returnTarget(current.id);
@@ -194,7 +204,8 @@ export function createListsView({ api, settingsForms, getMe }) {
       event.preventDefault();
       if (!current || save.hidden) return;
       const id = current.id;
-      const body = JSON.stringify({ notes: field.value, previousNotes: current.notes || '' });
+      submitted = field.value;
+      const body = JSON.stringify({ notes: submitted, previousNotes: current.notes || '' });
       action(async () => {
         const data = await api(`${endpoint(listId)}/${encodeURIComponent(current.id)}`, { method: 'PATCH', body });
         close();
@@ -286,7 +297,7 @@ export function createListsView({ api, settingsForms, getMe }) {
     return panel;
   }
 
-  function render(data) {
+  function render(data, refreshed = false) {
     saved = data;
     const focused = document.activeElement, focusList = focused?.closest('[data-list-id]')?.dataset.listId, focusItem = focused?.dataset.listItem;
     const focusNote = focused?.dataset.noteItem;
@@ -306,7 +317,6 @@ export function createListsView({ api, settingsForms, getMe }) {
       panel.connection.dataset.state = list.stale ? 'stale' : list.lastSuccessAt ? 'ready' : 'pending';
       const editor = panel.editor;
       // Keep the draft recoverable while its list is still shared.
-      if (editor.itemId) editor.reconcile(list.items.find(item => item.id === editor.itemId));
       for (const child of [...panel.items.children]) if (child !== editor.form) child.remove();
       let anchor = editor.form;
 
@@ -338,6 +348,7 @@ export function createListsView({ api, settingsForms, getMe }) {
           if (item.id === editor.itemId) anchor = null;
         }
       }
+      if (editor.itemId) editor.reconcile(list.items.find(item => item.id === editor.itemId), refreshed && !list.stale);
       if (!list.items.length) { const message = document.createElement('p'); message.textContent = 'The list is empty. Add an item above.'; panel.items.append(message); }
       // Avoid moving the focused add form: doing so would close the kiosk keyboard.
       if (panel.root.parentElement !== $('#list-panels')) $('#list-panels').append(panel.root);
@@ -378,7 +389,7 @@ export function createListsView({ api, settingsForms, getMe }) {
     if (busy || loading) { refreshAgain = true; return; }
     loading = true; const version = revision;
     if (!saved) status('Loading lists…', 'loading');
-    try { const data = await api(`/api/lists/anylist${force ? '?refresh=1' : ''}`); if (!busy && version === revision) render(data); }
+    try { const data = await api(`/api/lists/anylist${force ? '?refresh=1' : ''}`); if (!busy && version === revision) render(data, true); }
     catch (error) { if (!busy && version === revision) status(error.message, 'error'); }
     finally { loading = false; if (refreshAgain) { refreshAgain = false; refresh(); } }
   }

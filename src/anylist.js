@@ -78,7 +78,7 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
           // Keep pending adds until a later provider read includes them.
           const pending = JSON.parse(selected.items_json).filter(item => item.syncPending);
           for (const item of pending) {
-            if (!list.items.some(entry => entry.id === item.id || entry.name.toLowerCase() === item.name.toLowerCase())) list.items.push(item);
+            if (!list.items.some(entry => entry.id === item.id || (item.syncPending !== 'uncertain' && entry.name.toLowerCase() === item.name.toLowerCase()))) list.items.push(item);
           }
           db.prepare('UPDATE anylist_selected_lists SET list_name=?,items_json=?,last_success_at=?,unavailable=0 WHERE household_id=? AND list_id=?')
             .run(list.name, JSON.stringify(list.items), now, householdId, list.id);
@@ -229,7 +229,7 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
           if (action === 'notes') {
             if (item.syncPending) throw new AnyListError('Refresh after AnyList confirms this item.', 409);
             if (item.notes === notes) return snapshot(householdId);
-            if (input.previousNotes !== undefined && input.previousNotes !== item.notes) throw new AnyListError('The note changed in AnyList. Refresh and review before editing again.', 409);
+            if (input.previousNotes !== item.notes) throw new AnyListError('The note changed in AnyList. Refresh and review before editing again.', 409);
             originalValue = item.notes;
             item = { ...item, notes };
           } else if (action === 'check') {
@@ -253,13 +253,13 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
           if (action === 'add' && error instanceof AnyListError && error.status < 500) storeItems(retry ? [...selected.items, retry] : selected.items);
           throw error;
         }
-        if (action === 'notes' || (action === 'add' && notes)) {
+        if (action === 'notes' || (action === 'add' && (notes || retry))) {
           // Keep the draft private until the provider returns it. Reconcile even
           // on a mismatch, before reporting failure to the editing client.
           const fresh = await provider.lists();
           const confirmed = fresh.find(list => list.id === listId)?.items.find(entry => entry.id === item.id);
           cache(householdId, row, fresh);
-          if (!confirmed || confirmed.notes !== notes) {
+          if (!confirmed || confirmed.notes !== item.notes) {
             notify(householdId);
             throw new AnyListError('AnyList could not confirm the note.', 502);
           }

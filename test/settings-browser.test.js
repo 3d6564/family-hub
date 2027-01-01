@@ -117,7 +117,10 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
       let items = itemsFor(listId);
       if (req.method === 'POST') items.push({ id: `item-${nextListItem++}`, name: body.name, notes: body.notes || '', quantity: '', checked: false });
       if (req.method === 'DELETE') items = items.filter(item => item.id !== id);
-      if (req.method === 'PATCH') items = items.map(item => item.id === id ? { ...item, ...body } : item);
+      if (req.method === 'PATCH') {
+        if ('notes' in body && items.find(item => item.id === id)?.notes !== body.previousNotes) return json({ error: 'Review the updated note.' }, 409);
+        items = items.map(item => item.id === id ? { ...item, ...body } : item);
+      }
       if (listId === 'groceries') listItems = items; else extraItems.set(listId, items);
       return json(listSnapshot());
     }
@@ -707,11 +710,17 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     assert.equal(await evaluate('document.activeElement.dataset.noteItem'), 'milk');
     await click('[aria-label="Add note for Milk"]');
     await fill('.list-note-editor textarea', 'Local draft');
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    listItems.find(item => item.id === 'milk').notes = 'Remote edit\n'.repeat(300);
+    await click('.list-note-editor button[type=submit]');
+    await until(() => evaluate('document.querySelector("#list-status").textContent.includes("Review the updated note")'));
+    assert.equal(await evaluate('document.querySelector(".list-note-editor textarea").value'), 'Local draft');
     await evaluate('document.querySelector(".list-note-editor button[type=submit]").focus()');
-    listItems.find(item => item.id === 'milk').notes = 'Remote edit';
     await click('#list-refresh');
     await until(() => evaluate('!document.querySelector(".review-note").hidden'));
     assert.equal(await evaluate('document.activeElement.matches(".review-note")'), true);
+    assert.equal(await evaluate('document.activeElement.getBoundingClientRect().bottom <= innerHeight'), true);
+    await send('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1000, deviceScaleFactor: 1, mobile: false });
     assert.match(await evaluate('document.querySelector(".list-note-editor").innerText'), /Remote edit/);
     listItems.find(item => item.id === 'milk').notes = '';
     await click('#list-refresh');
@@ -730,6 +739,16 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     assert.equal(updatedMilk.notes, 'Local draft');
     await evaluate('window.previousNoteButton = document.activeElement; document.querySelector("#list-refresh").click()');
     await until(() => evaluate('!window.previousNoteButton.isConnected'));
+    assert.equal(await evaluate('document.activeElement.dataset.noteItem'), 'milk');
+    await click('[aria-label="Edit note for Milk"]');
+    await fill('.list-note-editor textarea', 'Applied despite timeout');
+    failListSave = true;
+    await click('.list-note-editor button[type=submit]');
+    await until(() => evaluate('document.querySelector("#list-status").dataset.state === "error"'));
+    failListSave = false;
+    updatedMilk.notes = 'Applied despite timeout';
+    await click('#list-refresh');
+    await until(() => evaluate('document.querySelector(".list-note-editor").hidden'));
     assert.equal(await evaluate('document.activeElement.dataset.noteItem'), 'milk');
     await click('[data-list-item="milk"]');
     await until(() => evaluate(`!!document.querySelector('[aria-label="Delete completed item Milk"]')`));

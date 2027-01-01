@@ -138,6 +138,8 @@ export function createApp(db, dependencies = {}) {
       res.status(503).type('text').send('unavailable');
     }
   });
+  // Two 10,000-character notes can each need six bytes per JSON escape.
+  app.patch(['/api/lists/anylist/items/:id', '/api/lists/anylist/:listId/items/:id'], express.json({ limit: '128kb' }));
   app.use(express.json({ limit: '64kb' }));
   app.use('/api', (req, res, next) => {
     res.set('Cache-Control', 'no-store');

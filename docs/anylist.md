@@ -90,7 +90,10 @@ AnyList first. If the item is still missing, the same draft reuses both IDs.
 A changed or cleared note uses the same item ID with a new operation ID.
 Family Hub never automatically resends an uncertain write.
 
-Family Hub serializes local writes and checks the previous note before editing.
+A refresh that confirms a previously submitted draft closes the editor.
+Family Hub serializes local writes. A note-changing PATCH must include
+`previousNotes` with the value seen by the editor, including an empty string
+when the item had no note.
 It sends the original and updated values and checks the result afterward.
 The pinned protocol does not guarantee an atomic conditional update. A change
 made directly in AnyList between the read and write can still be overwritten.

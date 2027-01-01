@@ -247,7 +247,7 @@ test('AnyList writes use selected IDs, reuse completed items, and reject deletin
 test('a lost add response preserves the item and operation IDs across restarts', async t => {
   const db = openDatabase(':memory:'); t.after(() => db.close());
   const home = Number(db.prepare("INSERT INTO households(name,timezone) VALUES ('Sample home','UTC')").run().lastInsertRowid);
-  const { factory } = fakeProvider(), writes = [];
+  const { state, factory } = fakeProvider(), writes = [];
   const create = () => createAnyListConnector(db, { key, clientFactory: options => ({
     ...factory(options),
     async change(list, action, item, { operationId }) {
@@ -267,6 +267,10 @@ test('a lost add response preserves the item and operation IDs across restarts',
   assert.equal(db.prepare('SELECT items_json FROM anylist_connections').get().items_json.includes('Apples'), false);
   const now = Date.now;
   t.after(() => { Date.now = now; });
+  state.lists[0].items.push({ id: 'different', name: 'Apples', notes: '', checked: false });
+  Date.now = () => now() + 5000;
+  assert.equal((await restarted.read(home, true)).items.filter(i => i.name === 'Apples').length, 1);
+  state.lists[0].items.pop();
   Date.now = () => now() + 6000;
   await assert.rejects(restarted.mutate(home, 'add', draft), /could not confirm/);
   assert.equal(writes.length, 2);
@@ -279,6 +283,10 @@ test('a lost add response preserves the item and operation IDs across restarts',
   assert.equal(apple.id, writes[0][0]);
   assert.equal(apple.notes, '');
   assert.equal(apple.operationId, undefined);
+  assert.deepEqual(state.calls.slice(-3).map(([action]) => action), ['lists', 'add', 'lists'],
+    'a cleared retry is verified by readback');
+  const cached = JSON.parse(db.prepare('SELECT items_json FROM anylist_selected_lists').get().items_json);
+  assert.equal(cached.find(item => item.id === apple.id).syncPending, undefined);
 });
 
 test('failed note verification never publishes proposed details and reconciles remote changes', async t => {
@@ -296,7 +304,7 @@ test('failed note verification never publishes proposed details and reconciles r
   await connector.connect(home, 'adult@example.test', 'sample-password');
   await connector.configure(home, 'groceries', true);
   for (const [action, input] of [['add', { name: 'Rice' }], ['notes', { id: 'milk' }], ['add', { name: 'Pears' }]]) {
-    await assert.rejects(connector.mutate(home, action, { ...input, notes: 'Proposed' }), /could not confirm/);
+    await assert.rejects(connector.mutate(home, action, { ...input, notes: 'Proposed', previousNotes: '' }), /could not confirm/);
     const cached = await connector.read(home);
     assert.equal(cached.stale, true);
     assert.equal(cached.items.find(item => item.name === 'Rice').notes, '');
@@ -400,12 +408,15 @@ test('AnyList API permits paired-display add/check but restricts connection and 
   response = await request('/api/lists/anylist', 'GET', null, 'device');
   assert.equal(response.status, 200); assert.equal(JSON.stringify(await response.json()).includes('Other list'), false);
   const milk = '/api/lists/anylist/groceries/items/milk';
-  const patchNote = (notes, kind = 'device') => request(milk, 'PATCH', { notes }, kind);
+  const patchNote = (notes, kind = 'device') => request(milk, 'PATCH', { notes, previousNotes: state.lists[0].items[0].notes }, kind);
   assert.equal((await patchNote('Private', 'none')).status, 401);
   assert.equal((await patchNote('Private', 'other')).status, 409);
   assert.equal((await request('/api/lists/anylist/other/items/other-item', 'PATCH', { notes: 'No' }, 'device')).status, 404);
   for (const invalid of [null, 42, 'x'.repeat(10001)]) assert.equal((await patchNote(invalid)).status, 400);
   assert.equal((await request(milk, 'PATCH', { notes: 'Cold', checked: true })).status, 400);
+  assert.equal((await request(milk, 'PATCH', { notes: 'Blind edit' })).status, 409);
+  assert.equal((await patchNote('\u0001'.repeat(10000))).status, 200);
+  assert.equal((await patchNote('\u0002'.repeat(10000))).status, 200);
   assert.equal((await patchNote('Cold')).status, 200);
   assert.deepEqual(state.lists[0].items[0], { ...sampleLists()[0].items[0], notes: 'Cold' });
   assert.equal((await request(milk, 'PATCH', { notes: 'Old', previousNotes: '' })).status, 409);
