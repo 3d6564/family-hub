@@ -76,8 +76,8 @@ edit the existing item separately.
 
 Family Hub reads the list back after writing a note. If confirmation fails,
 the form keeps the draft. Refresh before retrying to check whether AnyList
-applied the change. An acknowledged addition awaiting confirmation blocks
-another add with the same name and note. If an item disappears while its list
+applied the change. The shared cache shows the provider's version when it
+differs from the draft. If an item disappears while its list
 remains shared, copy the draft from the editor before choosing **Discard draft**.
 If another device changes the note, refresh and compare the latest version
 with your draft. Select **Keep my draft for saving** to continue editing,
@@ -85,9 +85,15 @@ then **Save note** to replace the reviewed version. **Cancel** drops your draft.
 Save and Cancel return keyboard focus to the item's note button.
 
 If the connection drops during an add, Family Hub keeps the item and
-operation IDs privately. Wait five seconds before retrying the same name and
-note. Family Hub checks AnyList first and reuses both IDs if the item is
-still missing. It never automatically resends an uncertain write.
+operation IDs privately. Wait five seconds before retrying. Family Hub checks
+AnyList first. If the item is still missing, the same draft reuses both IDs.
+A changed or cleared note uses the same item ID with a new operation ID.
+Family Hub never automatically resends an uncertain write.
+
+Family Hub serializes local writes and checks the previous note before editing.
+It sends the original and updated values and checks the result afterward.
+The pinned protocol does not guarantee an atomic conditional update. A change
+made directly in AnyList between the read and write can still be overwritten.
 
 Displayed quantities keep their units, such as **2 kg Rice**.
 

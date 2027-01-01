@@ -19,7 +19,7 @@ const root = protobuf.Root.fromJSON({ nested: {
   Metadata: { fields: { operationId: field('string', 1), handlerId: field('string', 2) } },
   Operation: { fields: {
     metadata: field('Metadata', 1), listId: field('string', 2), listItemId: field('string', 3),
-    updatedValue: field('string', 4), listItem: field('Item', 6),
+    updatedValue: field('string', 4), originalValue: field('string', 5), listItem: field('Item', 6),
   } },
   Operations: { fields: { operations: field('Operation', 1, 'repeated') } },
 } });

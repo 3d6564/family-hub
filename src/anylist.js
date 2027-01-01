@@ -201,20 +201,20 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
         cache(householdId, row, lists);
         const selected = lists.find(list => list.id === listId);
         if (!selected) throw new AnyListError('This AnyList list is unavailable. Ask an adult to check the selection.', 409);
-        let item, retry;
+        let item, retry, originalValue;
         if (action === 'add') {
           if (typeof input.name !== 'string' || !input.name.trim() || input.name.trim().length > 500) throw new AnyListError('Enter an item name of up to 500 characters.', 400);
           const name = input.name.trim();
           item = selected.items.find(entry => entry.name.toLowerCase() === name.toLowerCase());
           if (item?.syncPending === 'uncertain') {
-            // Only retry the same draft after a fresh provider read and a cooldown.
+            // A fresh read found no match. Allow recovery even if the original draft was lost.
             // Reuse the original identity even if the provider is still lagging.
-            if (Date.now() - item.sentAt < 5000 || item.notes !== (notes || '')) {
-              throw new AnyListError('AnyList has not confirmed this item. Wait five seconds and retry the original note.', 409);
+            if (Date.now() - item.sentAt < 5000) {
+              throw new AnyListError('AnyList has not confirmed this item. Wait five seconds and refresh before retrying.', 409);
             }
             retry = item;
             selected.items = selected.items.filter(entry => entry !== item);
-            item = { id: item.id, name: item.name, notes: item.notes, checked: false, quantity: '' };
+            item = { id: item.id, name: item.name, notes: notes || '', checked: false, quantity: '' };
           } else {
             if (item?.syncPending && (notes || item.notes)) throw new AnyListError('AnyList has not confirmed this item yet. Refresh before trying again.', 409);
             if (item && notes && notes !== item.notes) throw new AnyListError('This item already exists. Edit its note on the list.', 409);
@@ -230,6 +230,7 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
             if (item.syncPending) throw new AnyListError('Refresh after AnyList confirms this item.', 409);
             if (item.notes === notes) return snapshot(householdId);
             if (input.previousNotes !== undefined && input.previousNotes !== item.notes) throw new AnyListError('The note changed in AnyList. Refresh and review before editing again.', 409);
+            originalValue = item.notes;
             item = { ...item, notes };
           } else if (action === 'check') {
             if (typeof input.checked !== 'boolean') throw new AnyListError('Choose checked or unchecked.', 400);
@@ -240,26 +241,33 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
         const storeItems = items => db.prepare('UPDATE anylist_selected_lists SET items_json=? WHERE household_id=? AND list_id=?')
           .run(JSON.stringify(items), householdId, listId);
         // Record the ID before sending, including across process restarts.
-        const operationId = action === 'add' ? retry?.operationId || crypto.randomUUID().replaceAll('-', '').toUpperCase() : undefined;
-        if (action === 'add') storeItems([...selected.items, { ...item, syncPending: 'uncertain', operationId, sentAt: Date.now() }]);
+        let operationId;
+        if (action === 'add') {
+          // A revised payload is a new operation on the same item identity.
+          operationId = retry && retry.notes === item.notes ? retry.operationId : crypto.randomUUID().replaceAll('-', '').toUpperCase();
+          storeItems([...selected.items, { ...item, syncPending: 'uncertain', operationId, sentAt: Date.now() }]);
+        }
         try {
-          await provider.change(listId, action, item, operationId);
+          await provider.change(listId, action, item, { operationId, originalValue });
         } catch (error) {
           if (action === 'add' && error instanceof AnyListError && error.status < 500) storeItems(retry ? [...selected.items, retry] : selected.items);
           throw error;
         }
-        if (action !== 'notes') {
-          const savedItem = action === 'add' ? { ...item, syncPending: true } : item;
-          const items = action === 'delete' ? selected.items.filter(entry => entry.id !== item.id) : action === 'add' ? [...selected.items, savedItem] : selected.items.map(entry => entry.id === item.id ? item : entry);
-          storeItems(items);
-          syncLegacy(householdId);
-        }
-        // Verify against fresh provider data before cache() merges pending additions.
         if (action === 'notes' || (action === 'add' && notes)) {
+          // Keep the draft private until the provider returns it. Reconcile even
+          // on a mismatch, before reporting failure to the editing client.
           const fresh = await provider.lists();
           const confirmed = fresh.find(list => list.id === listId)?.items.find(entry => entry.id === item.id);
-          if (!confirmed || confirmed.notes !== notes) throw new AnyListError('AnyList could not confirm the note.', 502);
           cache(householdId, row, fresh);
+          if (!confirmed || confirmed.notes !== notes) {
+            notify(householdId);
+            throw new AnyListError('AnyList could not confirm the note.', 502);
+          }
+        } else {
+          if (action === 'add') storeItems([...selected.items, { ...item, syncPending: true }]);
+          if (action === 'delete') storeItems(selected.items.filter(entry => entry.id !== item.id));
+          if (action === 'check') storeItems(selected.items.map(entry => entry.id === item.id ? item : entry));
+          syncLegacy(householdId);
         }
         attempts.set(householdId, { at: Date.now(), failed: false });
         notify(householdId);

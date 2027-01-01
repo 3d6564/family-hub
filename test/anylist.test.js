@@ -88,10 +88,11 @@ test('note edits use the pinned details operation including empty clears', async
       assert.equal(op.listId, 'shopping');
       assert.equal(op.listItemId, 'batteries');
       assert.equal(op.updatedValue, notes);
+      assert.equal(op.originalValue, 'Original');
       assert.equal(op.listItem, null);
       return new Response(null, { status: 204 });
     } });
-    await client.change('shopping', 'notes', { id: 'batteries', notes });
+    await client.change('shopping', 'notes', { id: 'batteries', notes }, { originalValue: 'Original' });
   }
 });
 
@@ -249,7 +250,7 @@ test('a lost add response preserves the item and operation IDs across restarts',
   const { factory } = fakeProvider(), writes = [];
   const create = () => createAnyListConnector(db, { key, clientFactory: options => ({
     ...factory(options),
-    async change(list, action, item, operationId) {
+    async change(list, action, item, { operationId }) {
       writes.push([item.id, operationId]);
       throw new Error('lost response');
     },
@@ -271,6 +272,39 @@ test('a lost add response preserves the item and operation IDs across restarts',
   assert.equal(writes.length, 2);
   assert.ok(writes[0][1]);
   assert.deepEqual(writes[1], writes[0]);
+  Date.now = () => now() + 86400000;
+  const recovered = await createAnyListConnector(db, { key, clientFactory: factory })
+    .mutate(home, 'add', { name: 'Apples' });
+  const apple = recovered.items.find(item => item.name === 'Apples');
+  assert.equal(apple.id, writes[0][0]);
+  assert.equal(apple.notes, '');
+  assert.equal(apple.operationId, undefined);
+});
+
+test('failed note verification never publishes proposed details and reconciles remote changes', async t => {
+  const db = openDatabase(':memory:'); t.after(() => db.close());
+  const home = Number(db.prepare("INSERT INTO households(name,timezone) VALUES ('Sample home','UTC')").run().lastInsertRowid);
+  const { state, factory } = fakeProvider();
+  const connector = createAnyListConnector(db, { key, clientFactory: options => ({
+    ...factory(options),
+    async change(list, action, item) {
+      if (item.name === 'Pears') { state.fail = true; return; }
+      if (action === 'add') state.lists[0].items.push({ ...item, notes: '' });
+      else state.lists[0].items.find(entry => entry.id === item.id).notes = 'Another device';
+    },
+  }) });
+  await connector.connect(home, 'adult@example.test', 'sample-password');
+  await connector.configure(home, 'groceries', true);
+  for (const [action, input] of [['add', { name: 'Rice' }], ['notes', { id: 'milk' }], ['add', { name: 'Pears' }]]) {
+    await assert.rejects(connector.mutate(home, action, { ...input, notes: 'Proposed' }), /could not confirm/);
+    const cached = await connector.read(home);
+    assert.equal(cached.stale, true);
+    assert.equal(cached.items.find(item => item.name === 'Rice').notes, '');
+    assert.equal(cached.items.some(item => item.name === 'Pears'), false);
+    assert.equal(JSON.stringify(cached).includes('Proposed'), false);
+    assert.equal(db.prepare('SELECT items_json FROM anylist_connections').get().items_json.includes('Proposed'), false);
+    if (action === 'notes') assert.equal(cached.items.find(item => item.id === 'milk').notes, 'Another device');
+  }
 });
 
 test('delayed note confirmation blocks duplicate adds until provider reconciliation', async (t) => {

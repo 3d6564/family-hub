@@ -159,29 +159,28 @@ export function createListsView({ api, settingsForms, getMe }) {
     warning.style.overflowWrap = 'anywhere';
     label.append(field); form.append(warning, resolve, label, save, cancel);
     function reconcile(latest) {
-      const conflict = latest && latest.notes !== current.notes;
-      setMissing(!latest);
+      const focused = document.activeElement;
+      const conflict = !!latest && latest.notes !== current.notes;
+      save.hidden = !latest || conflict;
       resolve.hidden = !conflict;
-      if (!conflict) return;
-      warning.hidden = false;
-      warning.textContent = `AnyList changed this note. Review the latest version before saving your draft:
-${latest.notes || '(empty note)'}`;
-      save.hidden = true;
-      resolve.onclick = () => {
+      warning.hidden = !save.hidden;
+      cancel.textContent = latest ? 'Cancel' : 'Discard draft';
+      let message = '';
+      if (!latest) message = `“${current.name}” is no longer on this list. Copy your draft before discarding it.`;
+      else if (conflict) message = `AnyList changed this note. Review the latest version before saving your draft:\n${latest.notes || '(empty note)'}`;
+      if (warning.textContent !== message) warning.textContent = message;
+      resolve.onclick = conflict ? () => {
         current = latest;
         reconcile(latest);
         field.focus({ preventScroll: true });
-      };
+      } : null;
+      if ((focused === save && save.hidden) || (focused === resolve && resolve.hidden)) {
+        (conflict ? resolve : field).focus({ preventScroll: true });
+      }
     }
     function returnTarget(id) {
       const panel = panels.get(listId);
       return panel && ([...panel.items.querySelectorAll('[data-note-item]')].find(button => button.dataset.noteItem === id) || panel.input);
-    }
-    function setMissing(missing) {
-      warning.hidden = !missing;
-      warning.textContent = missing ? `“${current.name}” is no longer on this list. Copy your draft before discarding it.` : '';
-      save.hidden = missing;
-      cancel.textContent = missing ? 'Discard draft' : 'Cancel';
     }
     function close() {
       current = undefined; field.value = ''; form.hidden = true;
