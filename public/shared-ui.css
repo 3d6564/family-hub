@@ -97,7 +97,7 @@ body[data-view="lists"] #app .layout { max-width: 1500px; }
 @media (max-width: 560px) {
   .shared-list-panel:not(:only-child) { padding: 14px; }
   .list-add-form { flex-wrap: wrap; align-items: flex-end; }
-  .list-add-form .list-add-field { flex-basis: 180px; }
+  .list-add-form > button[type=submit] { margin-top: 0; }
   .activity-form-actions button { min-width: 90px; }
 }
 

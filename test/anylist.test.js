@@ -29,7 +29,7 @@ function fakeProvider() {
       if (state.ignoreWrites) return;
       const list = state.lists.find(entry => entry.id === listId);
       if (action === 'add') list.items.push(structuredClone(item));
-      if (action === 'check') list.items = list.items.map(entry => entry.id === item.id ? structuredClone(item) : entry);
+      if (action === 'check' || action === 'notes') list.items = list.items.map(entry => entry.id === item.id ? structuredClone(item) : entry);
       if (action === 'delete') list.items = list.items.filter(entry => entry.id !== item.id);
     },
   });
@@ -72,16 +72,32 @@ test('AnyList add uses the upstream protobuf form-field encoding', async () => {
     operation = operationFromForm(options);
     return new Response(null, { status: 204 });
   } });
-  await client.change('groceries', 'add', { id: 'a'.repeat(32), name: 'Rice', checked: false });
+  await client.change('groceries', 'add', { id: 'a'.repeat(32), name: 'Rice', notes: 'Long grain', checked: false });
   assert.equal(operation.metadata.handlerId, 'add-shopping-list-item');
   assert.equal(operation.listId, 'groceries'); assert.equal(operation.listItemId, 'a'.repeat(32));
   assert.equal(operation.listItem.identifier, 'a'.repeat(32));
   assert.equal(operation.listItem.listId, 'groceries'); assert.equal(operation.listItem.name, 'Rice');
+  assert.equal(operation.listItem.details, 'Long grain');
+});
+
+test('note edits use the pinned details operation including empty clears', async () => {
+  for (const notes of ['AA, 8-pack', '']) {
+    const client = createAnyListClient({ session, fetchImpl: async (_, options) => {
+      const op = operationFromForm(options);
+      assert.equal(op.metadata.handlerId, 'set-list-item-details');
+      assert.equal(op.listId, 'shopping');
+      assert.equal(op.listItemId, 'batteries');
+      assert.equal(op.updatedValue, notes);
+      assert.equal(op.listItem, null);
+      return new Response(null, { status: 204 });
+    } });
+    await client.change('shopping', 'notes', { id: 'batteries', notes });
+  }
 });
 
 test('AnyList preserves quantity units in normalized data and delete operations', async () => {
   const bytes = userDataType.encode({ shoppingListsResponse: { newLists: [{
-    identifier: 'groceries', name: 'Groceries', items: [{ identifier: 'rice', name: 'Rice', checked: true, quantityPb: { amount: '2', unit: 'kg' } }],
+    identifier: 'groceries', name: 'Groceries', items: [{ identifier: 'rice', name: 'Rice', details: 'Long grain', checked: true, quantityPb: { amount: '2', unit: 'kg' } }],
   }] } }).finish();
   const client = createAnyListClient({ session, fetchImpl: async (url, options) => {
     if (url.endsWith('/data/user-data/get')) return new Response(bytes);
@@ -91,6 +107,7 @@ test('AnyList preserves quantity units in normalized data and delete operations'
     return new Response(null, { status: 204 });
   } });
   const item = (await client.lists())[0].items[0];
+  assert.equal(item.notes, 'Long grain');
   assert.equal(item.quantity, '2');
   assert.equal(item.quantityUnit, 'kg');
   await client.change('groceries', 'delete', item);
@@ -210,7 +227,9 @@ test('AnyList writes use selected IDs, reuse completed items, and reject deletin
   await assert.rejects(connector.mutate(home, 'delete', { id: 'milk' }), /Only completed/);
   await assert.rejects(connector.mutate(home, 'check', { id: 'other-item', checked: true }), /no longer/);
   await assert.rejects(connector.mutate(home, 'check', { id: 'milk', checked: 'true' }), /checked or unchecked/);
-  await connector.mutate(home, 'add', { name: 'bread' });
+  state.lists[0].items.find(item => item.id === 'bread').notes = 'Whole wheat';
+  const reused = await connector.mutate(home, 'add', { name: 'bread' });
+  assert.equal(reused.items.find(item => item.id === 'bread').notes, 'Whole wheat');
   assert.equal(state.lists[0].items.find(item => item.id === 'bread').checked, false);
   assert.equal(state.lists[0].items.length, 2);
   await Promise.all([connector.mutate(home, 'add', { name: 'Eggs' }), connector.mutate(home, 'add', { name: 'Eggs' })]);
@@ -297,8 +316,26 @@ test('AnyList API permits paired-display add/check but restricts connection and 
   assert.equal((await request('/api/integrations/anylist', 'PUT', { enabled: true, listId: 'groceries' })).status, 200);
   response = await request('/api/lists/anylist', 'GET', null, 'device');
   assert.equal(response.status, 200); assert.equal(JSON.stringify(await response.json()).includes('Other list'), false);
-  assert.equal((await request('/api/lists/anylist/items', 'POST', { name: 'Eggs', listId: 'other' }, 'device')).status, 200);
+  const milk = '/api/lists/anylist/groceries/items/milk';
+  const patchNote = (notes, kind = 'device') => request(milk, 'PATCH', { notes }, kind);
+  assert.equal((await patchNote('Private', 'none')).status, 401);
+  assert.equal((await patchNote('Private', 'other')).status, 409);
+  assert.equal((await request('/api/lists/anylist/other/items/other-item', 'PATCH', { notes: 'No' }, 'device')).status, 404);
+  for (const invalid of [null, 42, 'x'.repeat(10001)]) assert.equal((await patchNote(invalid)).status, 400);
+  assert.equal((await request(milk, 'PATCH', { notes: 'Cold', checked: true })).status, 400);
+  assert.equal((await patchNote('Cold')).status, 200);
+  assert.deepEqual(state.lists[0].items[0], { ...sampleLists()[0].items[0], notes: 'Cold' });
+  assert.equal((await request(milk, 'PATCH', { notes: 'Old', previousNotes: '' })).status, 409);
+  assert.equal((await request('/api/lists/anylist/groceries/items', 'POST', { name: 'milk', notes: 'Different' })).status, 409);
+  state.ignoreWrites = true;
+  assert.equal((await patchNote('Unconfirmed')).status, 502);
+  assert.equal(state.lists[0].items[0].notes, 'Cold');
+  state.ignoreWrites = false;
+  assert.equal((await patchNote('', 'child')).status, 200);
+  assert.equal(state.lists[0].items[0].notes, '');
+  assert.equal((await request('/api/lists/anylist/items', 'POST', { name: 'Eggs', notes: 'Large', listId: 'other' }, 'device')).status, 200);
   assert.equal(state.lists[0].items.at(-1).name, 'Eggs');
+  assert.equal(state.lists[0].items.at(-1).notes, 'Large');
   assert.equal((await request('/api/lists/anylist/items/milk', 'PATCH', { checked: true }, 'device', { origin: 'https://outside.example.test' })).status, 403);
   assert.equal((await request('/api/lists/anylist/items/milk', 'PATCH', { checked: true }, 'other')).status, 409);
   assert.equal((await request('/api/lists/anylist/items/other-item', 'PATCH', { checked: true }, 'device')).status, 404);

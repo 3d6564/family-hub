@@ -136,6 +136,51 @@ export function createListsView({ api, settingsForms, getMe }) {
     }
   }
 
+  function noteField() {
+    const field = document.createElement('textarea');
+    field.name = 'notes'; field.rows = 2; field.maxLength = 10000;
+    field.autocomplete = 'off';
+    return field;
+  }
+
+  // Keep the open form connected while refreshing the rows on either side of it.
+  function createNoteEditor(listId) {
+    const form = document.createElement('form'), label = document.createElement('label');
+    const field = noteField(), save = document.createElement('button'), cancel = document.createElement('button');
+    let current;
+    form.className = 'list-note-editor'; form.hidden = true;
+    save.type = 'submit'; save.textContent = 'Save note';
+    cancel.type = 'button'; cancel.textContent = 'Cancel';
+    label.append(field); form.append(label, save, cancel);
+    function close() {
+      current = undefined; field.value = ''; form.hidden = true;
+    }
+    cancel.onclick = close;
+    form.onsubmit = event => {
+      event.preventDefault();
+      if (!current) return;
+      const body = JSON.stringify({ notes: field.value, previousNotes: current.notes || '' });
+      action(async () => {
+        const data = await api(`${endpoint(listId)}/${encodeURIComponent(current.id)}`, { method: 'PATCH', body });
+        close();
+        return data;
+      }, field);
+    };
+    function open(item, row) {
+      if (current && current.id !== item.id) {
+        status('Save or cancel the open note first.', 'error');
+      } else if (!current) {
+        current = item;
+        field.setAttribute('aria-label', `Note for ${item.name}`);
+        row.after(form);
+        field.value = item.notes || ''; form.hidden = false;
+      }
+      field.focus({ preventScroll: true });
+      field.scrollIntoView({ block: 'nearest' });
+    }
+    return { form, open, close, get itemId() { return current?.id; } };
+  }
+
   function createPanel(list) {
     const index = nextPanel++, root = document.createElement('section'); root.className = 'shared-list-panel'; root.dataset.listId = list.id; root.id = `shared-list-${index}`;
     const heading = document.createElement('h3'); heading.id = `shared-list-heading-${index}`;
@@ -150,9 +195,15 @@ export function createListsView({ api, settingsForms, getMe }) {
     suggestions.setAttribute('aria-label', `Suggestions for ${list.name}`); suggestions.hidden = true;
     input.setAttribute('role', 'combobox'); input.setAttribute('aria-autocomplete', 'list');
     input.setAttribute('aria-controls', suggestions.id); input.setAttribute('aria-expanded', 'false');
-    label.append(input); field.append(label, suggestions);
-    const add = document.createElement('button'); add.type = 'submit'; add.textContent = 'Add item'; form.append(field, add);
-    const panel = { root, heading, connection, form, input, items: null, tab: null, suggestions, activeSuggestion: -1 };
+    label.append(input); field.append(label);
+    const entry = document.createElement('div'); entry.className = 'list-entry';
+    const note = noteField(), editor = createNoteEditor(list.id);
+    note.rows = 1; note.placeholder = 'Note (optional)';
+    note.setAttribute('aria-label', 'New item note (optional)');
+    entry.append(field, note, suggestions);
+    const add = document.createElement('button'); add.type = 'submit'; add.textContent = 'Add item';
+    form.append(entry, add);
+    const panel = { root, heading, connection, form, input, note, editor, items: null, tab: null, suggestions, activeSuggestion: -1 };
     input.oninput = () => { drafts.set(list.id, input.value); updateSuggestions(panel); };
     input.onfocus = () => updateSuggestions(panel);
     input.onblur = () => closeSuggestions(panel);
@@ -176,10 +227,15 @@ export function createListsView({ api, settingsForms, getMe }) {
     };
     form.onsubmit = event => {
       event.preventDefault(); closeSuggestions(panel); const name = input.value;
-      action(async () => { const data = await api(endpoint(list.id), { method: 'POST', body: JSON.stringify({ name }) }); drafts.delete(list.id); input.value = ''; return data; }, input);
+      action(async () => {
+        const data = await api(endpoint(list.id), { method: 'POST', body: JSON.stringify({ name, notes: note.value || undefined }) });
+        drafts.delete(list.id); input.value = ''; note.value = '';
+        return data;
+      }, input);
     };
     const items = document.createElement('div'); items.className = 'list-items'; panel.items = items;
     if (!panels.size) { form.id = 'list-add-form'; items.id = 'list-items'; }
+    items.append(editor.form);
     root.append(heading, connection, form, items);
     const tab = document.createElement('button'); tab.type = 'button'; tab.dataset.listTab = list.id; tab.id = `shared-list-tab-${index}`; tab.setAttribute('role', 'tab'); tab.setAttribute('aria-controls', root.id);
     tab.onclick = () => { activeId = list.id; layout(); };
@@ -211,11 +267,15 @@ export function createListsView({ api, settingsForms, getMe }) {
       updateSuggestions(panel, document.activeElement === panel.input);
       panel.connection.textContent = list.stale ? 'Showing saved items. This list has not refreshed. Ask an adult to check the connection.' : list.lastSuccessAt ? `Updated ${new Date(list.lastSuccessAt).toLocaleString()}` : 'Waiting for an update.';
       panel.connection.dataset.state = list.stale ? 'stale' : list.lastSuccessAt ? 'ready' : 'pending';
-      panel.items.replaceChildren();
+      const editor = panel.editor;
+      if (editor.itemId && !list.items.some(item => item.id === editor.itemId)) editor.close();
+      for (const child of [...panel.items.children]) if (child !== editor.form) child.remove();
+      let anchor = editor.form;
+
       for (const checked of [false, true]) {
         const items = list.items.filter(item => item.checked === checked);
         if (!items.length) continue;
-        const heading = document.createElement('h4'); heading.textContent = checked ? 'Completed' : 'To buy'; panel.items.append(heading);
+        const heading = document.createElement('h4'); heading.textContent = checked ? 'Completed' : 'To buy'; panel.items.insertBefore(heading, anchor);
         for (const item of items) {
           const row = document.createElement('div'); row.className = 'check-row list-row';
           const label = document.createElement('label'), input = document.createElement('input'), copy = document.createElement('span');
@@ -225,12 +285,18 @@ export function createListsView({ api, settingsForms, getMe }) {
           if (item.notes) { const note = document.createElement('small'); note.className = 'muted'; note.textContent = item.notes; copy.append(note); }
           label.append(input, copy); row.append(label);
           input.onchange = () => action(() => api(`${endpoint(list.id)}/${encodeURIComponent(item.id)}`, { method: 'PATCH', body: JSON.stringify({ checked: input.checked }) }));
+          const edit = document.createElement('button'); edit.type = 'button';
+          edit.textContent = item.notes ? 'Edit note' : 'Add note';
+          edit.setAttribute('aria-label', `${edit.textContent} for ${item.name}`);
+          edit.onclick = () => editor.open(item, row);
+          row.append(edit);
           if (checked && adult()) {
             const button = document.createElement('button'); button.type = 'button'; button.className = 'adult-only'; button.textContent = 'Delete'; button.setAttribute('aria-label', `Delete completed item ${item.name}`);
             button.onclick = () => { if (confirm(`Delete completed item “${item.name}” from ${list.name} in AnyList?`)) action(() => api(`${endpoint(list.id)}/${encodeURIComponent(item.id)}`, { method: 'DELETE' })); };
             row.append(button);
           }
-          panel.items.append(row);
+          panel.items.insertBefore(row, anchor);
+          if (item.id === editor.itemId) anchor = null;
         }
       }
       if (!list.items.length) { const message = document.createElement('p'); message.textContent = 'The list is empty. Add an item above.'; panel.items.append(message); }
@@ -255,13 +321,13 @@ export function createListsView({ api, settingsForms, getMe }) {
     if (busy) return;
     const focused = returnFocus || document.activeElement;
     busy = true; revision++; $('#shared-list').setAttribute('aria-busy', 'true');
-    for (const control of document.querySelectorAll('#shared-list input,#shared-list button')) control.disabled = true;
+    for (const control of document.querySelectorAll('#shared-list input,#shared-list textarea,#shared-list button')) control.disabled = true;
     status('Saving to AnyList…', 'saving');
     try { render(await work()); }
     catch (error) { if (saved) render(saved); status(error.message, 'error'); }
     finally {
       busy = false; $('#shared-list').removeAttribute('aria-busy');
-      for (const control of document.querySelectorAll('#shared-list input,#shared-list button')) control.disabled = false;
+      for (const control of document.querySelectorAll('#shared-list input,#shared-list textarea,#shared-list button')) control.disabled = false;
       if (focused?.isConnected && focused.getClientRects().length) focused.focus({ preventScroll: true });
       if (refreshAgain) { refreshAgain = false; refresh(); }
     }
@@ -277,7 +343,9 @@ export function createListsView({ api, settingsForms, getMe }) {
   }
 
   function clearDrafts() {
-    drafts.clear(); for (const panel of panels.values()) panel.input.value = '';
+    drafts.clear(); for (const panel of panels.values()) {
+      panel.input.value = ''; panel.note.value = ''; panel.editor.close();
+    }
     revision++; saved = undefined;
   }
 

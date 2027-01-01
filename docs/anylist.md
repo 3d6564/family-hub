@@ -66,7 +66,18 @@ to FoodOn when reusing or redistributing them.
 Adding an item already present leaves an active item unchanged, or unchecks the
 matching completed item. It does not create another entry. Item matching for this
 reuse ignores letter case; changes and deletion use item IDs. Family Hub does
-not expose list creation, recipes, meal planning, item renaming, or notes editing.
+not expose list creation, recipes, meal planning, or item renaming.
+
+Anyone who can check an item can add a note when creating it or select
+**Add note** or **Edit note** beside an existing item. To clear the note,
+empty the field and select **Save note**. Notes can contain up to 10,000
+characters. Reusing an item preserves its note. If the proposed note differs,
+edit the existing item separately.
+
+Family Hub reads the list back after writing a note. If confirmation fails,
+the form keeps the draft. Refresh before retrying to check whether AnyList
+applied the change. An edit based on an older note is rejected if the note
+has changed since the editor opened.
 
 Displayed quantities keep their units, such as **2 kg Rice**.
 
