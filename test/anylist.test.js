@@ -269,7 +269,9 @@ test('a lost add response preserves the item and operation IDs across restarts',
   t.after(() => { Date.now = now; });
   state.lists[0].items.push({ id: 'different', name: 'Apples', notes: '', checked: false });
   Date.now = () => now() + 5000;
-  assert.equal((await restarted.read(home, true)).items.filter(i => i.name === 'Apples').length, 1);
+  const refreshed = await restarted.read(home, true);
+  assert.equal(refreshed.items.filter(i => i.name === 'Apples').length, 1);
+  assert.equal(refreshed.stale, false, 'private retry IDs do not make refreshed provider items stale');
   state.lists[0].items.pop();
   Date.now = () => now() + 6000;
   await assert.rejects(restarted.mutate(home, 'add', draft), /could not confirm/);

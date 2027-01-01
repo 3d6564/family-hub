@@ -101,7 +101,7 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
     const row = rowFor(householdId), attempt = attempts.get(householdId);
     const selected = row?.enabled ? selectedFor(householdId) : [];
     const lists = selected.map(list => {
-      const cachedItems = JSON.parse(list.items_json), pending = cachedItems.some(item => item.syncPending);
+      const cachedItems = JSON.parse(list.items_json), pending = cachedItems.some(item => item.syncPending === true);
       return { id: list.list_id, name: list.list_name, items: visibleItems(cachedItems), lastSuccessAt: list.last_success_at,
         stale: !!attempt?.failed || pending || !!list.unavailable || !list.last_success_at || Date.now() - Date.parse(list.last_success_at) >= refreshMs };
     });
