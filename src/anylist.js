@@ -201,6 +201,7 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
           if (typeof input.name !== 'string' || !input.name.trim() || input.name.trim().length > 500) throw new AnyListError('Enter an item name of up to 500 characters.', 400);
           const name = input.name.trim();
           item = selected.items.find(entry => entry.name.toLowerCase() === name.toLowerCase());
+          if (item?.syncPending && (notes || item.notes)) throw new AnyListError('AnyList has not confirmed this item yet. Refresh before trying again.', 409);
           if (item && notes && notes !== item.notes) throw new AnyListError('This item already exists. Edit its note on the list.', 409);
           if (item && !item.checked) return snapshot(householdId);
           if (item) { action = 'check'; item = { ...item, checked: false }; }
@@ -221,20 +222,21 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
           } else if (action !== 'delete' || !item.checked) throw new AnyListError('Only completed items can be deleted.', 409);
         }
         await provider.change(listId, action, item);
+        // Persist acknowledged additions before readback so a slow or failed
+        // confirmation cannot cause a retry to allocate another item ID.
+        if (action !== 'notes') {
+          const savedItem = action === 'add' ? { ...item, syncPending: true } : item;
+          const items = action === 'delete' ? selected.items.filter(entry => entry.id !== item.id) : action === 'add' ? [...selected.items, savedItem] : selected.items.map(entry => entry.id === item.id ? item : entry);
+          db.prepare('UPDATE anylist_selected_lists SET items_json=? WHERE household_id=? AND list_id=?').run(JSON.stringify(items), householdId, listId);
+          syncLegacy(householdId);
+        }
         // Verify against fresh provider data before cache() merges pending additions.
         if (action === 'notes' || (action === 'add' && notes)) {
           const fresh = await provider.lists();
           const confirmed = fresh.find(list => list.id === listId)?.items.find(entry => entry.id === item.id);
           if (!confirmed || confirmed.notes !== notes) throw new AnyListError('AnyList could not confirm the note.', 502);
           cache(householdId, row, fresh);
-          notify(householdId);
-          return snapshot(householdId);
         }
-        // Reflect only acknowledged writes; the next poll reconciles with the provider.
-        const savedItem = action === 'add' ? { ...item, syncPending: true } : item;
-        const items = action === 'delete' ? selected.items.filter(entry => entry.id !== item.id) : action === 'add' ? [...selected.items, savedItem] : selected.items.map(entry => entry.id === item.id ? item : entry);
-        db.prepare('UPDATE anylist_selected_lists SET items_json=? WHERE household_id=? AND list_id=?').run(JSON.stringify(items), householdId, listId);
-        syncLegacy(householdId);
         attempts.set(householdId, { at: Date.now(), failed: false });
         notify(householdId);
         return snapshot(householdId);

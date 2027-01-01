@@ -709,6 +709,20 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     acceptDialog = true; await click('[aria-label="Delete completed item Milk"]'); acceptDialog = false;
     await until(() => evaluate('!document.querySelector("[data-list-item=milk]")'));
     assert.equal(listItems.some(item => item.id === 'milk'), false);
+
+    await click('[aria-label="Add note for Bread"]');
+    await fill('.list-note-editor textarea', 'Keep this draft');
+    const bread = listItems.find(item => item.id === 'bread');
+    listItems = listItems.filter(item => item !== bread);
+    await click('#list-refresh');
+    await until(() => evaluate('!document.querySelector("[data-list-item=bread]")'));
+    assert.equal(await evaluate('document.querySelector(".list-note-editor textarea").value'), 'Keep this draft');
+    assert.match(await evaluate('document.querySelector(".list-note-editor").innerText'), /no longer on this list/);
+    assert.equal(await evaluate('document.querySelector(".list-note-editor button[type=submit]").hidden'), true);
+    await click('.list-note-editor button[type=button]');
+    listItems.push(bread);
+    await click('#list-refresh');
+    await until(() => evaluate('!!document.querySelector("[data-list-item=bread]")'));
   });
 
   await t.test('task forms preserve drafts, retain errors, block duplicate saves, and cancel consistently', async () => {

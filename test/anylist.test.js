@@ -243,6 +243,25 @@ test('AnyList writes use selected IDs, reuse completed items, and reject deletin
   assert.equal((await connector.read(home)).items.some(item => item.name === 'Rice'), false);
 });
 
+test('delayed note confirmation blocks duplicate adds until provider reconciliation', async (t) => {
+  const db = openDatabase(':memory:'); t.after(() => db.close());
+  const home = Number(db.prepare("INSERT INTO households(name,timezone) VALUES ('Sample home','UTC')").run().lastInsertRowid);
+  const { state, factory } = fakeProvider(), connector = createAnyListConnector(db, { key, clientFactory: factory });
+  await connector.connect(home, 'adult@example.test', 'sample-password');
+  await connector.configure(home, 'groceries', true);
+  state.ignoreWrites = true;
+  const draft = { name: 'Apples', notes: 'Green' };
+  await assert.rejects(connector.mutate(home, 'add', draft), /could not confirm/);
+  await assert.rejects(connector.mutate(home, 'add', { ...draft, name: 'apples' }), /not confirmed/);
+  const adds = () => state.calls.filter(([action]) => action === 'add');
+  assert.equal(adds().length, 1);
+  state.lists[0].items.push({ ...draft, id: adds()[0][2], checked: false });
+  const result = await connector.mutate(home, 'add', draft);
+  assert.equal(result.stale, false);
+  assert.equal(result.items.find(item => item.name === draft.name).notes, draft.notes);
+  assert.equal(adds().length, 1);
+});
+
 test('acknowledged AnyList adds stay visible until a provider refresh confirms them', async (t) => {
   const db = openDatabase(':memory:'); t.after(() => db.close());
   const home = Number(db.prepare("INSERT INTO households(name,timezone) VALUES ('Sample home','UTC')").run().lastInsertRowid);

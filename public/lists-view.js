@@ -151,14 +151,22 @@ export function createListsView({ api, settingsForms, getMe }) {
     form.className = 'list-note-editor'; form.hidden = true;
     save.type = 'submit'; save.textContent = 'Save note';
     cancel.type = 'button'; cancel.textContent = 'Cancel';
-    label.append(field); form.append(label, save, cancel);
+    const warning = document.createElement('p');
+    warning.setAttribute('role', 'status');
+    label.append(field); form.append(warning, label, save, cancel);
+    function setMissing(missing) {
+      warning.hidden = !missing;
+      warning.textContent = missing ? `“${current.name}” is no longer on this list. Copy your draft before discarding it.` : '';
+      save.hidden = missing;
+      cancel.textContent = missing ? 'Discard draft' : 'Cancel';
+    }
     function close() {
       current = undefined; field.value = ''; form.hidden = true;
     }
     cancel.onclick = close;
     form.onsubmit = event => {
       event.preventDefault();
-      if (!current) return;
+      if (!current || save.hidden) return;
       const body = JSON.stringify({ notes: field.value, previousNotes: current.notes || '' });
       action(async () => {
         const data = await api(`${endpoint(listId)}/${encodeURIComponent(current.id)}`, { method: 'PATCH', body });
@@ -171,6 +179,7 @@ export function createListsView({ api, settingsForms, getMe }) {
         status('Save or cancel the open note first.', 'error');
       } else if (!current) {
         current = item;
+        setMissing(false);
         field.setAttribute('aria-label', `Note for ${item.name}`);
         row.after(form);
         field.value = item.notes || ''; form.hidden = false;
@@ -178,7 +187,7 @@ export function createListsView({ api, settingsForms, getMe }) {
       field.focus({ preventScroll: true });
       field.scrollIntoView({ block: 'nearest' });
     }
-    return { form, open, close, get itemId() { return current?.id; } };
+    return { form, open, close, setMissing, get itemId() { return current?.id; } };
   }
 
   function createPanel(list) {
@@ -268,7 +277,8 @@ export function createListsView({ api, settingsForms, getMe }) {
       panel.connection.textContent = list.stale ? 'Showing saved items. This list has not refreshed. Ask an adult to check the connection.' : list.lastSuccessAt ? `Updated ${new Date(list.lastSuccessAt).toLocaleString()}` : 'Waiting for an update.';
       panel.connection.dataset.state = list.stale ? 'stale' : list.lastSuccessAt ? 'ready' : 'pending';
       const editor = panel.editor;
-      if (editor.itemId && !list.items.some(item => item.id === editor.itemId)) editor.close();
+      // Keep the draft recoverable while its list is still shared.
+      if (editor.itemId) editor.setMissing(!list.items.some(item => item.id === editor.itemId));
       for (const child of [...panel.items.children]) if (child !== editor.form) child.remove();
       let anchor = editor.form;
 

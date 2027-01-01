@@ -76,7 +76,10 @@ edit the existing item separately.
 
 Family Hub reads the list back after writing a note. If confirmation fails,
 the form keeps the draft. Refresh before retrying to check whether AnyList
-applied the change. An edit based on an older note is rejected if the note
+applied the change. An acknowledged addition awaiting confirmation blocks
+another add with the same name and note. If an item disappears while its list
+remains shared, copy the draft from the editor before choosing **Discard draft**.
+An edit based on an older note is rejected if the note
 has changed since the editor opened.
 
 Displayed quantities keep their units, such as **2 kg Rice**.
