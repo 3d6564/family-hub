@@ -54,10 +54,15 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
     } });
   }
 
+  // A lost response is not proof that an item was added. Keep retry records private.
+  function visibleItems(items) {
+    return items.filter(item => item.syncPending !== 'uncertain').map(({ syncPending, ...item }) => item);
+  }
+
   function syncLegacy(householdId) {
     // Keep the first selection available to 0.4.0 clients during an application update.
     const first = selectedFor(householdId)[0];
-    const items = first ? JSON.stringify(JSON.parse(first.items_json).map(({ syncPending, ...item }) => item)) : '[]';
+    const items = first ? JSON.stringify(visibleItems(JSON.parse(first.items_json))) : '[]';
     db.prepare('UPDATE anylist_connections SET list_id=?,list_name=?,items_json=?,last_success_at=? WHERE household_id=?')
       .run(first?.list_id || null, first?.list_name || null, items, first?.last_success_at || null, householdId);
   }
@@ -70,10 +75,10 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
       for (const selected of selectedFor(householdId)) {
         const list = lists.find(entry => entry.id === selected.list_id);
         if (list) {
-          // Keep acknowledged adds until a later provider read includes them.
+          // Keep pending adds until a later provider read includes them.
           const pending = JSON.parse(selected.items_json).filter(item => item.syncPending);
           for (const item of pending) {
-            if (!list.items.some(entry => entry.id === item.id || entry.name.toLowerCase() === item.name.toLowerCase())) list.items.push(item);
+            if (!list.items.some(entry => entry.id === item.id || (item.syncPending !== 'uncertain' && entry.name.toLowerCase() === item.name.toLowerCase()))) list.items.push(item);
           }
           db.prepare('UPDATE anylist_selected_lists SET list_name=?,items_json=?,last_success_at=?,unavailable=0 WHERE household_id=? AND list_id=?')
             .run(list.name, JSON.stringify(list.items), now, householdId, list.id);
@@ -96,8 +101,8 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
     const row = rowFor(householdId), attempt = attempts.get(householdId);
     const selected = row?.enabled ? selectedFor(householdId) : [];
     const lists = selected.map(list => {
-      const cachedItems = JSON.parse(list.items_json), pending = cachedItems.some(item => item.syncPending);
-      return { id: list.list_id, name: list.list_name, items: cachedItems.map(({ syncPending, ...item }) => item), lastSuccessAt: list.last_success_at,
+      const cachedItems = JSON.parse(list.items_json), pending = cachedItems.some(item => item.syncPending === true);
+      return { id: list.list_id, name: list.list_name, items: visibleItems(cachedItems), lastSuccessAt: list.last_success_at,
         stale: !!attempt?.failed || pending || !!list.unavailable || !list.last_success_at || Date.now() - Date.parse(list.last_success_at) >= refreshMs };
     });
     const first = lists[0];
@@ -183,6 +188,11 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
       if (!row?.enabled || !selectedFor(householdId).length) throw new AnyListError('The AnyList list is disabled. Ask an adult to enable it.', 409);
       const listId = input.listId === undefined ? selectedFor(householdId)[0].list_id : input.listId;
       if (!idText(listId) || !selectedFor(householdId).some(list => list.list_id === listId)) throw new AnyListError('This list is not shared. Refresh Lists or ask an adult to select it.', 404);
+      const notes = input.notes;
+      if (notes !== undefined && (typeof notes !== 'string' || notes.length > 10000 || action === 'check' && input.checked !== undefined)) {
+        throw new AnyListError('Send a note of up to 10,000 characters separately from a check change.', 400);
+      }
+      if (action === 'check' && notes !== undefined) action = 'notes';
       const provider = client(householdId, row);
       try {
         let lists;
@@ -191,30 +201,74 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
         cache(householdId, row, lists);
         const selected = lists.find(list => list.id === listId);
         if (!selected) throw new AnyListError('This AnyList list is unavailable. Ask an adult to check the selection.', 409);
-        let item;
+        let item, retry, originalValue;
         if (action === 'add') {
           if (typeof input.name !== 'string' || !input.name.trim() || input.name.trim().length > 500) throw new AnyListError('Enter an item name of up to 500 characters.', 400);
           const name = input.name.trim();
           item = selected.items.find(entry => entry.name.toLowerCase() === name.toLowerCase());
-          if (item && !item.checked) return snapshot(householdId);
-          if (item) { action = 'check'; item = { ...item, checked: false }; }
-          else item = { id: crypto.randomUUID().replaceAll('-', ''), name, checked: false, notes: '', quantity: '' };
+          if (item?.syncPending === 'uncertain') {
+            // A fresh read found no match. Allow recovery even if the original draft was lost.
+            // Reuse the original identity even if the provider is still lagging.
+            if (Date.now() - item.sentAt < 5000) {
+              throw new AnyListError('AnyList has not confirmed this item. Wait five seconds and refresh before retrying.', 409);
+            }
+            retry = item;
+            selected.items = selected.items.filter(entry => entry !== item);
+            item = { id: item.id, name: item.name, notes: notes || '', checked: false, quantity: '' };
+          } else {
+            if (item?.syncPending && (notes || item.notes)) throw new AnyListError('AnyList has not confirmed this item yet. Refresh before trying again.', 409);
+            if (item && notes && notes !== item.notes) throw new AnyListError('This item already exists. Edit its note on the list.', 409);
+            if (item && !item.checked) return snapshot(householdId);
+            if (item) { action = 'check'; item = { ...item, checked: false }; }
+            else item = { id: crypto.randomUUID().replaceAll('-', ''), name, checked: false, notes: notes || '', quantity: '' };
+          }
         } else {
           if (!idText(input.id)) throw new AnyListError('Choose a valid list item.', 400);
           item = selected.items.find(entry => entry.id === input.id);
-          if (!item) throw new AnyListError('This item is no longer on the list. Refresh the list.', 404);
-          if (action === 'check') {
+          if (!item || item.syncPending === 'uncertain') throw new AnyListError('This item is no longer on the list. Refresh the list.', 404);
+          if (action === 'notes') {
+            if (item.syncPending) throw new AnyListError('Refresh after AnyList confirms this item.', 409);
+            if (item.notes === notes) return snapshot(householdId);
+            if (input.previousNotes !== item.notes) throw new AnyListError('The note changed in AnyList. Refresh and review before editing again.', 409);
+            originalValue = item.notes;
+            item = { ...item, notes };
+          } else if (action === 'check') {
             if (typeof input.checked !== 'boolean') throw new AnyListError('Choose checked or unchecked.', 400);
             if (item.checked === input.checked) return snapshot(householdId);
             item = { ...item, checked: input.checked };
           } else if (action !== 'delete' || !item.checked) throw new AnyListError('Only completed items can be deleted.', 409);
         }
-        await provider.change(listId, action, item);
-        // Reflect only acknowledged writes; the next poll reconciles with the provider.
-        const savedItem = action === 'add' ? { ...item, syncPending: true } : item;
-        const items = action === 'delete' ? selected.items.filter(entry => entry.id !== item.id) : action === 'add' ? [...selected.items, savedItem] : selected.items.map(entry => entry.id === item.id ? item : entry);
-        db.prepare('UPDATE anylist_selected_lists SET items_json=? WHERE household_id=? AND list_id=?').run(JSON.stringify(items), householdId, listId);
-        syncLegacy(householdId);
+        const storeItems = items => db.prepare('UPDATE anylist_selected_lists SET items_json=? WHERE household_id=? AND list_id=?')
+          .run(JSON.stringify(items), householdId, listId);
+        // Record the ID before sending, including across process restarts.
+        let operationId;
+        if (action === 'add') {
+          // A revised payload is a new operation on the same item identity.
+          operationId = retry && retry.notes === item.notes ? retry.operationId : crypto.randomUUID().replaceAll('-', '').toUpperCase();
+          storeItems([...selected.items, { ...item, syncPending: 'uncertain', operationId, sentAt: Date.now() }]);
+        }
+        try {
+          await provider.change(listId, action, item, { operationId, originalValue });
+        } catch (error) {
+          if (action === 'add' && error instanceof AnyListError && error.status < 500) storeItems(retry ? [...selected.items, retry] : selected.items);
+          throw error;
+        }
+        if (action === 'notes' || (action === 'add' && (notes || retry))) {
+          // Keep the draft private until the provider returns it. Reconcile even
+          // on a mismatch, before reporting failure to the editing client.
+          const fresh = await provider.lists();
+          const confirmed = fresh.find(list => list.id === listId)?.items.find(entry => entry.id === item.id);
+          cache(householdId, row, fresh);
+          if (!confirmed || confirmed.notes !== item.notes) {
+            notify(householdId);
+            throw new AnyListError('AnyList could not confirm the note.', 502);
+          }
+        } else {
+          if (action === 'add') storeItems([...selected.items, { ...item, syncPending: true }]);
+          if (action === 'delete') storeItems(selected.items.filter(entry => entry.id !== item.id));
+          if (action === 'check') storeItems(selected.items.map(entry => entry.id === item.id ? item : entry));
+          syncLegacy(householdId);
+        }
         attempts.set(householdId, { at: Date.now(), failed: false });
         notify(householdId);
         return snapshot(householdId);
@@ -243,10 +297,10 @@ export function mountAnyList(app, db, options) {
   app.post('/api/integrations/anylist/refresh', requireAdult, route(async (req, res) => res.json(await connector.refreshCatalog(home(req)))));
   app.delete('/api/integrations/anylist', requireAdult, route(async (req, res) => { await connector.disconnect(home(req)); res.status(204).end(); }));
   app.get('/api/lists/anylist', route(async (req, res) => res.json(await connector.read(home(req), req.query.refresh === '1'))));
-  app.post('/api/lists/anylist/:listId/items', route(async (req, res) => res.json(await connector.mutate(home(req), 'add', { listId: req.params.listId, name: req.body.name }))));
-  app.patch('/api/lists/anylist/:listId/items/:id', route(async (req, res) => res.json(await connector.mutate(home(req), 'check', { listId: req.params.listId, id: req.params.id, checked: req.body.checked }))));
+  app.post('/api/lists/anylist/:listId/items', route(async (req, res) => res.json(await connector.mutate(home(req), 'add', { listId: req.params.listId, name: req.body.name, notes: req.body.notes }))));
+  app.patch('/api/lists/anylist/:listId/items/:id', route(async (req, res) => res.json(await connector.mutate(home(req), 'check', { listId: req.params.listId, id: req.params.id, checked: req.body.checked, notes: req.body.notes, previousNotes: req.body.previousNotes }))));
   app.delete('/api/lists/anylist/:listId/items/:id', requireAdult, route(async (req, res) => res.json(await connector.mutate(home(req), 'delete', { listId: req.params.listId, id: req.params.id }))));
-  app.post('/api/lists/anylist/items', route(async (req, res) => res.json(await connector.mutate(home(req), 'add', { name: req.body.name }))));
-  app.patch('/api/lists/anylist/items/:id', route(async (req, res) => res.json(await connector.mutate(home(req), 'check', { id: req.params.id, checked: req.body.checked }))));
+  app.post('/api/lists/anylist/items', route(async (req, res) => res.json(await connector.mutate(home(req), 'add', { name: req.body.name, notes: req.body.notes }))));
+  app.patch('/api/lists/anylist/items/:id', route(async (req, res) => res.json(await connector.mutate(home(req), 'check', { id: req.params.id, checked: req.body.checked, notes: req.body.notes, previousNotes: req.body.previousNotes }))));
   app.delete('/api/lists/anylist/items/:id', requireAdult, route(async (req, res) => res.json(await connector.mutate(home(req), 'delete', { id: req.params.id }))));
 }

@@ -66,7 +66,37 @@ to FoodOn when reusing or redistributing them.
 Adding an item already present leaves an active item unchanged, or unchecks the
 matching completed item. It does not create another entry. Item matching for this
 reuse ignores letter case; changes and deletion use item IDs. Family Hub does
-not expose list creation, recipes, meal planning, item renaming, or notes editing.
+not expose list creation, recipes, meal planning, or item renaming.
+
+Anyone who can check an item can add a note when creating it or select
+**Add note** or **Edit note** beside an existing item. To clear the note,
+empty the field and select **Save note**. Notes can contain up to 10,000
+characters. Reusing an item preserves its note. If the proposed note differs,
+edit the existing item separately.
+
+Family Hub reads the list back after writing a note. If confirmation fails,
+the form keeps the draft. Refresh before retrying to check whether AnyList
+applied the change. The shared cache shows the provider's version when it
+differs from the draft. If an item disappears while its list
+remains shared, copy the draft from the editor before choosing **Discard draft**.
+If another device changes the note, refresh and compare the latest version
+with your draft. Select **Keep my draft for saving** to continue editing,
+then **Save note** to replace the reviewed version. **Cancel** drops your draft.
+Save and Cancel return keyboard focus to the item's note button.
+
+If the connection drops during an add, Family Hub keeps the item and
+operation IDs privately. Wait five seconds before retrying. Family Hub checks
+AnyList first. If the item is still missing, the same draft reuses both IDs.
+A changed or cleared note uses the same item ID with a new operation ID.
+Family Hub never automatically resends an uncertain write.
+
+A refresh that confirms a previously submitted draft closes the editor.
+Family Hub serializes local writes. A note-changing PATCH must include
+`previousNotes` with the value seen by the editor, including an empty string
+when the item had no note.
+It sends the original and updated values and checks the result afterward.
+The pinned protocol does not guarantee an atomic conditional update. A change
+made directly in AnyList between the read and write can still be overwritten.
 
 Displayed quantities keep their units, such as **2 kg Rice**.
 

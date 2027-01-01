@@ -115,9 +115,12 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
       const listId = decodeURIComponent(listRoute[1]), id = listRoute[2] && decodeURIComponent(listRoute[2]);
       if (failListSave) return json({ error: 'Sample list save failure. Refresh before trying again.' }, 502);
       let items = itemsFor(listId);
-      if (req.method === 'POST') items.push({ id: `item-${nextListItem++}`, name: body.name, notes: '', quantity: '', checked: false });
+      if (req.method === 'POST') items.push({ id: `item-${nextListItem++}`, name: body.name, notes: body.notes || '', quantity: '', checked: false });
       if (req.method === 'DELETE') items = items.filter(item => item.id !== id);
-      if (req.method === 'PATCH') items = items.map(item => item.id === id ? { ...item, checked: body.checked } : item);
+      if (req.method === 'PATCH') {
+        if ('notes' in body && items.find(item => item.id === id)?.notes !== body.previousNotes) return json({ error: 'Review the updated note.' }, 409);
+        items = items.map(item => item.id === id ? { ...item, ...body } : item);
+      }
       if (listId === 'groceries') listItems = items; else extraItems.set(listId, items);
       return json(listSnapshot());
     }
@@ -664,6 +667,12 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
       assert.equal(bounds.overflow, false, `Lists overflow at ${width}`); assert.equal(bounds.visible, true);
       if (width > 760) { assert.equal(bounds.navLeft, 0); assert.equal(bounds.navTop, 0); assert.equal(bounds.navWidth, 88); assert.ok(bounds.listLeft >= 88); }
       else { assert.ok(bounds.navTop >= 930); assert.ok(bounds.listWidth <= width); }
+      const entry = await evaluate(`(()=>{
+        const form = document.querySelector('#list-add-form');
+        const name = form.elements.name.getBoundingClientRect(), note = form.elements.notes.getBoundingClientRect();
+        return { visible: note.height >= 44, aligned: Math.abs(name.left-note.left)<1 && Math.abs(name.width-note.width)<1, gap: note.top-name.bottom };
+      })()`);
+      assert.deepEqual(entry, { visible: true, aligned: true, gap: 0 }, `Name and note share one entry at ${width}px`);
       if ([390, 1440].includes(width)) await screenshot(`shared-lists-${width}`);
       assert.ok(await evaluate('document.querySelector("#list-add-form button[type=submit]").getBoundingClientRect().height >= 44'));
       if (width === 1440) {
@@ -675,25 +684,92 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     await evaluate('document.querySelector("#list-add-form [name=name]").focus()');
     assert.equal(await evaluate('document.querySelector("#kiosk-keyboard").hidden'), true);
     await fill('#list-add-form [name=name]', 'Eggs <img src=x>');
+    await fill('#list-add-form textarea', 'Large <img src=x>');
     failListSave = true; await click('#list-add-form button[type="submit"]');
     await until(() => evaluate('document.querySelector("#list-status").textContent.includes("Sample list save failure")'));
     assert.equal(await evaluate('document.querySelector("#list-status").dataset.state'), 'error');
     assert.equal(await evaluate('document.querySelector("#list-add-form [name=name]").value'), 'Eggs <img src=x>');
+    assert.equal(await evaluate('document.querySelector("#list-add-form textarea").value'), 'Large <img src=x>');
     failListSave = false; await click('#list-add-form button[type="submit"]');
     await until(() => evaluate('document.querySelectorAll("[data-list-item]").length === 4'));
     assert.equal(await evaluate('document.querySelector("#list-status").dataset.state'), 'ready');
     assert.equal(await evaluate('document.querySelectorAll("#list-items img").length'), 0);
+    assert.match(await evaluate('document.querySelector("#list-items").textContent'), /Large <img src=x>/);
     assert.equal(await evaluate('document.querySelector("#list-add-form [name=name]").value'), '');
     listStale = true; await click('#list-refresh');
     await until(() => evaluate('document.querySelector(".connection-status").dataset.state === "stale"'));
     assert.match(await evaluate('document.querySelector(".connection-status").textContent'), /not refreshed/);
     listStale = false; await click('#list-refresh');
     await until(() => evaluate('document.querySelector(".connection-status").dataset.state === "ready"'));
+    const milkTop = () => evaluate('document.querySelector("[data-list-item=milk]").getBoundingClientRect().top');
+    const beforeNote = await milkTop();
+    await click('[aria-label="Add note for Milk"]');
+    assert.equal(await milkTop(), beforeNote);
+    assert.equal(await evaluate('document.querySelector("[data-list-item=milk]").closest(".list-row").nextElementSibling.contains(document.activeElement)'), true);
+    await click('.list-note-editor .cancel-note');
+    assert.equal(await evaluate('document.activeElement.dataset.noteItem'), 'milk');
+    await click('[aria-label="Add note for Milk"]');
+    await fill('.list-note-editor textarea', 'Local draft');
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    listItems.find(item => item.id === 'milk').notes = 'Remote edit\n'.repeat(300);
+    await click('.list-note-editor button[type=submit]');
+    await until(() => evaluate('document.querySelector("#list-status").textContent.includes("Review the updated note")'));
+    assert.equal(await evaluate('document.querySelector(".list-note-editor textarea").value'), 'Local draft');
+    await evaluate('document.querySelector(".list-note-editor button[type=submit]").focus()');
+    await click('#list-refresh');
+    await until(() => evaluate('!document.querySelector(".review-note").hidden'));
+    assert.equal(await evaluate('document.activeElement.matches(".review-note")'), true);
+    assert.equal(await evaluate('document.activeElement.getBoundingClientRect().bottom <= innerHeight'), true);
+    await send('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1000, deviceScaleFactor: 1, mobile: false });
+    assert.match(await evaluate('document.querySelector(".list-note-editor").innerText'), /Remote edit/);
+    listItems.find(item => item.id === 'milk').notes = '';
+    await click('#list-refresh');
+    await until(() => evaluate('document.activeElement.matches(".list-note-editor textarea")'));
+    listItems.find(item => item.id === 'milk').notes = 'Latest edit';
+    await click('#list-refresh');
+    await until(() => evaluate('!document.querySelector(".review-note").hidden'));
+    assert.equal(await evaluate('document.activeElement.matches(".list-note-editor textarea")'), true);
+    assert.equal(await evaluate('document.querySelector(".list-note-editor button[type=submit]").hidden'), true);
+    await click('.review-note');
+    assert.equal(await evaluate('document.querySelector(".list-note-editor textarea").value'), 'Local draft');
+    await click('.list-note-editor button[type=submit]');
+    await until(() => evaluate('document.activeElement.dataset.noteItem === "milk"'));
+    const updatedMilk = listItems.find(item => item.id === 'milk');
+    assert.equal(updatedMilk.previousNotes, 'Latest edit');
+    assert.equal(updatedMilk.notes, 'Local draft');
+    await evaluate('window.previousNoteButton = document.activeElement; document.querySelector("#list-refresh").click()');
+    await until(() => evaluate('!window.previousNoteButton.isConnected'));
+    assert.equal(await evaluate('document.activeElement.dataset.noteItem'), 'milk');
+    await click('[aria-label="Edit note for Milk"]');
+    await fill('.list-note-editor textarea', 'Applied despite timeout');
+    failListSave = true;
+    await click('.list-note-editor button[type=submit]');
+    await until(() => evaluate('document.querySelector("#list-status").dataset.state === "error"'));
+    failListSave = false;
+    updatedMilk.notes = 'Applied despite timeout';
+    await click('#list-refresh');
+    await until(() => evaluate('document.querySelector(".list-note-editor").hidden'));
+    assert.equal(await evaluate('document.activeElement.dataset.noteItem'), 'milk');
     await click('[data-list-item="milk"]');
     await until(() => evaluate(`!!document.querySelector('[aria-label="Delete completed item Milk"]')`));
     acceptDialog = true; await click('[aria-label="Delete completed item Milk"]'); acceptDialog = false;
     await until(() => evaluate('!document.querySelector("[data-list-item=milk]")'));
     assert.equal(listItems.some(item => item.id === 'milk'), false);
+
+    await click('[aria-label="Add note for Bread"]');
+    await fill('.list-note-editor textarea', 'Keep this draft');
+    const bread = listItems.find(item => item.id === 'bread');
+    listItems = listItems.filter(item => item !== bread);
+    await click('#list-refresh');
+    await until(() => evaluate('!document.querySelector("[data-list-item=bread]")'));
+    assert.equal(await evaluate('document.querySelector(".list-note-editor textarea").value'), 'Keep this draft');
+    assert.match(await evaluate('document.querySelector(".list-note-editor").innerText'), /no longer on this list/);
+    assert.equal(await evaluate('document.querySelector(".list-note-editor button[type=submit]").hidden'), true);
+    await click('.list-note-editor .cancel-note');
+    assert.equal(await evaluate('document.activeElement.matches("#list-add-form [name=name]")'), true);
+    listItems.push(bread);
+    await click('#list-refresh');
+    await until(() => evaluate('!!document.querySelector("[data-list-item=bread]")'));
   });
 
   await t.test('task forms preserve drafts, retain errors, block duplicate saves, and cancel consistently', async () => {
@@ -1031,7 +1107,7 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/?paired-test=1#lists` });
     await until(() => evaluate('document.body.dataset.view === "lists" && document.querySelector("#identity").textContent.includes("paired display") && !!document.querySelector("[data-list-item=bread]")'));
     assert.equal(await evaluate('!!document.querySelector("#google-calendar-integration")'), false);
-    assert.equal(await evaluate('document.querySelectorAll("#list-items button").length'), 0);
+    assert.equal(await evaluate('document.querySelectorAll("#list-items button.adult-only").length'), 0);
     assert.equal(await evaluate('document.querySelector("#list-add-form").hidden'), false);
     await evaluate('document.querySelector("#list-add-form [name=name]").focus()');
     await until(() => evaluate('!document.querySelector("#kiosk-keyboard").hidden'));
@@ -1042,12 +1118,24 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
     assert.equal(await evaluate('document.querySelector("#list-add-form [name=name]").value'), 'Garbage bags');
     assert.equal(await evaluate('document.querySelector("#kiosk-keyboard").hidden'), false, 'touch selection keeps the on-screen keyboard available');
     assert.equal(listItems.length, itemsBeforeTouchSelection, 'touch selection does not add an item');
+    await click('[aria-label="Add note for Bread"]');
+    await until(() => evaluate('document.activeElement.matches(".list-note-editor textarea") && !document.querySelector("#kiosk-keyboard").hidden'));
+    await click('[data-kiosk-key="a"]');
+    assert.equal(await evaluate('document.querySelector("[data-list-item=bread]").closest(".list-row").nextElementSibling.contains(document.activeElement)'), true);
+    failListSave = true;
+    await click('.list-note-editor button[type=submit]');
+    await until(() => evaluate('document.querySelector("#list-status").dataset.state === "error"'));
+    assert.equal(await evaluate('document.querySelector(".list-note-editor textarea").value'), 'a');
+    failListSave = false;
+    await click('.list-note-editor button[type=submit]');
+    await until(() => evaluate('document.querySelector(".list-note-editor").hidden'));
+    assert.equal(listItems.find(item => item.id === 'bread').notes, 'a');
     await click('[data-list-item="bread"]');
     await until(() => listItems.find(item => item.id === 'bread').checked === false);
     await until(() => evaluate('!document.querySelector("#shared-list").hasAttribute("aria-busy")'));
     await click('#list-add-form button[type="submit"]');
     await until(() => listItems.some(item => item.name === 'Garbage bags'));
-    assert.equal(await evaluate('document.querySelectorAll("#list-items button").length'), 0);
+    assert.equal(await evaluate('document.querySelectorAll("#list-items button.adult-only").length'), 0);
   });
   await t.test('paired display records a one-off reward only after the adult PIN', async () => {
     tokenPeople = [{ id: 2, name: 'Sample child', total: '$0.00', available: '$0.00', availableQuarters: 0, totalQuarters: 0 }];

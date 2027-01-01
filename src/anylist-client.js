@@ -110,10 +110,14 @@ export function createAnyListClient({ session, fetchImpl = fetch, saveSession = 
         });
       } catch { throw new AnyListError('AnyList returned an unsupported list response. Ask an adult to check the connection.'); }
     },
-    async change(listId, action, item) {
-      const handlers = { add: 'add-shopping-list-item', check: 'set-list-item-checked', delete: 'remove-shopping-list-item' };
+    async change(listId, action, item, { operationId, originalValue } = {}) {
+      const handlers = { add: 'add-shopping-list-item', check: 'set-list-item-checked', notes: 'set-list-item-details', delete: 'remove-shopping-list-item' };
       if (!handlers[action]) throw new AnyListError('This AnyList action is not supported.', 400);
-      const operation = { metadata: { operationId: crypto.randomUUID().replaceAll('-', '').toUpperCase(), handlerId: handlers[action] }, listId, listItemId: item.id };
+      const operation = { metadata: { operationId: operationId || crypto.randomUUID().replaceAll('-', '').toUpperCase(), handlerId: handlers[action] }, listId, listItemId: item.id };
+      if (action === 'notes') {
+        operation.originalValue = originalValue;
+        operation.updatedValue = item.notes;
+      }
       if (action === 'check') operation.updatedValue = item.checked ? 'y' : 'n';
       if (action === 'add' || action === 'delete') operation.listItem = { identifier: item.id, listId, name: item.name, checked: !!item.checked, details: item.notes || '', ...(item.quantity || item.quantityUnit ? { quantityPb: { amount: item.quantity || '', unit: item.quantityUnit || '' } } : {}) };
       const form = operationsForm(operationsType.encode({ operations: [operation] }).finish());
