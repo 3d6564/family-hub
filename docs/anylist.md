@@ -79,8 +79,15 @@ the form keeps the draft. Refresh before retrying to check whether AnyList
 applied the change. An acknowledged addition awaiting confirmation blocks
 another add with the same name and note. If an item disappears while its list
 remains shared, copy the draft from the editor before choosing **Discard draft**.
-An edit based on an older note is rejected if the note
-has changed since the editor opened.
+If another device changes the note, refresh and compare the latest version
+with your draft. Select **Keep my draft for saving** to continue editing,
+then **Save note** to replace the reviewed version. **Cancel** drops your draft.
+Save and Cancel return keyboard focus to the item's note button.
+
+If the connection drops during an add, Family Hub keeps the item and
+operation IDs privately. Wait five seconds before retrying the same name and
+note. Family Hub checks AnyList first and reuses both IDs if the item is
+still missing. It never automatically resends an uncertain write.
 
 Displayed quantities keep their units, such as **2 kg Rice**.
 

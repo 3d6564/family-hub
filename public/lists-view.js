@@ -150,10 +150,33 @@ export function createListsView({ api, settingsForms, getMe }) {
     let current;
     form.className = 'list-note-editor'; form.hidden = true;
     save.type = 'submit'; save.textContent = 'Save note';
-    cancel.type = 'button'; cancel.textContent = 'Cancel';
+    cancel.type = 'button'; cancel.className = 'cancel-note'; cancel.textContent = 'Cancel';
     const warning = document.createElement('p');
     warning.setAttribute('role', 'status');
-    label.append(field); form.append(warning, label, save, cancel);
+    const resolve = document.createElement('button');
+    resolve.type = 'button'; resolve.className = 'review-note'; resolve.textContent = 'Keep my draft for saving';
+    warning.style.whiteSpace = 'pre-wrap';
+    warning.style.overflowWrap = 'anywhere';
+    label.append(field); form.append(warning, resolve, label, save, cancel);
+    function reconcile(latest) {
+      const conflict = latest && latest.notes !== current.notes;
+      setMissing(!latest);
+      resolve.hidden = !conflict;
+      if (!conflict) return;
+      warning.hidden = false;
+      warning.textContent = `AnyList changed this note. Review the latest version before saving your draft:
+${latest.notes || '(empty note)'}`;
+      save.hidden = true;
+      resolve.onclick = () => {
+        current = latest;
+        reconcile(latest);
+        field.focus({ preventScroll: true });
+      };
+    }
+    function returnTarget(id) {
+      const panel = panels.get(listId);
+      return panel && ([...panel.items.querySelectorAll('[data-note-item]')].find(button => button.dataset.noteItem === id) || panel.input);
+    }
     function setMissing(missing) {
       warning.hidden = !missing;
       warning.textContent = missing ? `“${current.name}” is no longer on this list. Copy your draft before discarding it.` : '';
@@ -163,23 +186,28 @@ export function createListsView({ api, settingsForms, getMe }) {
     function close() {
       current = undefined; field.value = ''; form.hidden = true;
     }
-    cancel.onclick = close;
+    cancel.onclick = () => {
+      const target = returnTarget(current.id);
+      close();
+      target?.focus({ preventScroll: true });
+    };
     form.onsubmit = event => {
       event.preventDefault();
       if (!current || save.hidden) return;
+      const id = current.id;
       const body = JSON.stringify({ notes: field.value, previousNotes: current.notes || '' });
       action(async () => {
         const data = await api(`${endpoint(listId)}/${encodeURIComponent(current.id)}`, { method: 'PATCH', body });
         close();
         return data;
-      }, field);
+      }, () => current ? field : returnTarget(id));
     };
     function open(item, row) {
       if (current && current.id !== item.id) {
         status('Save or cancel the open note first.', 'error');
       } else if (!current) {
         current = item;
-        setMissing(false);
+        reconcile(item);
         field.setAttribute('aria-label', `Note for ${item.name}`);
         row.after(form);
         field.value = item.notes || ''; form.hidden = false;
@@ -187,7 +215,7 @@ export function createListsView({ api, settingsForms, getMe }) {
       field.focus({ preventScroll: true });
       field.scrollIntoView({ block: 'nearest' });
     }
-    return { form, open, close, setMissing, get itemId() { return current?.id; } };
+    return { form, open, close, reconcile, returnTarget, get itemId() { return current?.id; } };
   }
 
   function createPanel(list) {
@@ -262,6 +290,7 @@ export function createListsView({ api, settingsForms, getMe }) {
   function render(data) {
     saved = data;
     const focused = document.activeElement, focusList = focused?.closest('[data-list-id]')?.dataset.listId, focusItem = focused?.dataset.listItem;
+    const focusNote = focused?.dataset.noteItem;
     const lists = data.enabled ? data.lists : [];
     itemSuggestionIndex = buildItemSuggestionIndex(lists.flatMap(list => Array.isArray(list.items) ? list.items.map(item => item?.name) : []));
     $('#list-name').textContent = lists.length === 1 ? lists[0].name : 'Lists';
@@ -278,7 +307,7 @@ export function createListsView({ api, settingsForms, getMe }) {
       panel.connection.dataset.state = list.stale ? 'stale' : list.lastSuccessAt ? 'ready' : 'pending';
       const editor = panel.editor;
       // Keep the draft recoverable while its list is still shared.
-      if (editor.itemId) editor.setMissing(!list.items.some(item => item.id === editor.itemId));
+      if (editor.itemId) editor.reconcile(list.items.find(item => item.id === editor.itemId));
       for (const child of [...panel.items.children]) if (child !== editor.form) child.remove();
       let anchor = editor.form;
 
@@ -298,6 +327,7 @@ export function createListsView({ api, settingsForms, getMe }) {
           const edit = document.createElement('button'); edit.type = 'button';
           edit.textContent = item.notes ? 'Edit note' : 'Add note';
           edit.setAttribute('aria-label', `${edit.textContent} for ${item.name}`);
+          edit.dataset.noteItem = item.id;
           edit.onclick = () => editor.open(item, row);
           row.append(edit);
           if (checked && adult()) {
@@ -324,6 +354,7 @@ export function createListsView({ api, settingsForms, getMe }) {
       if ($('#list-tabs').children[index] !== panel.tab) $('#list-tabs').insertBefore(panel.tab, $('#list-tabs').children[index] || null);
     });
     layout();
+    if (focusNote) panels.get(focusList)?.editor.returnTarget(focusNote)?.focus({ preventScroll: true });
     if (focusItem && panels.has(focusList)) [...panels.get(focusList).items.querySelectorAll('[data-list-item]')].find(input => input.dataset.listItem === focusItem)?.focus({ preventScroll: true });
   }
 
@@ -338,7 +369,8 @@ export function createListsView({ api, settingsForms, getMe }) {
     finally {
       busy = false; $('#shared-list').removeAttribute('aria-busy');
       for (const control of document.querySelectorAll('#shared-list input,#shared-list textarea,#shared-list button')) control.disabled = false;
-      if (focused?.isConnected && focused.getClientRects().length) focused.focus({ preventScroll: true });
+      const target = typeof focused === 'function' ? focused() : focused;
+      if (target?.isConnected && target.getClientRects().length) target.focus({ preventScroll: true });
       if (refreshAgain) { refreshAgain = false; refresh(); }
     }
   }

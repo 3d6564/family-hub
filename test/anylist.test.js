@@ -243,6 +243,36 @@ test('AnyList writes use selected IDs, reuse completed items, and reject deletin
   assert.equal((await connector.read(home)).items.some(item => item.name === 'Rice'), false);
 });
 
+test('a lost add response preserves the item and operation IDs across restarts', async t => {
+  const db = openDatabase(':memory:'); t.after(() => db.close());
+  const home = Number(db.prepare("INSERT INTO households(name,timezone) VALUES ('Sample home','UTC')").run().lastInsertRowid);
+  const { factory } = fakeProvider(), writes = [];
+  const create = () => createAnyListConnector(db, { key, clientFactory: options => ({
+    ...factory(options),
+    async change(list, action, item, operationId) {
+      writes.push([item.id, operationId]);
+      throw new Error('lost response');
+    },
+  }) });
+  const connector = create();
+  await connector.connect(home, 'adult@example.test', 'sample-password');
+  await connector.configure(home, 'groceries', true);
+  const draft = { name: 'Apples', notes: 'Green' };
+  await assert.rejects(connector.mutate(home, 'add', draft), /could not confirm/);
+  const restarted = create();
+  await assert.rejects(restarted.mutate(home, 'add', draft), /not confirmed/);
+  assert.equal(writes.length, 1);
+  assert.equal((await restarted.read(home)).items.some(item => item.name === draft.name), false);
+  assert.equal(db.prepare('SELECT items_json FROM anylist_connections').get().items_json.includes('Apples'), false);
+  const now = Date.now;
+  t.after(() => { Date.now = now; });
+  Date.now = () => now() + 6000;
+  await assert.rejects(restarted.mutate(home, 'add', draft), /could not confirm/);
+  assert.equal(writes.length, 2);
+  assert.ok(writes[0][1]);
+  assert.deepEqual(writes[1], writes[0]);
+});
+
 test('delayed note confirmation blocks duplicate adds until provider reconciliation', async (t) => {
   const db = openDatabase(':memory:'); t.after(() => db.close());
   const home = Number(db.prepare("INSERT INTO households(name,timezone) VALUES ('Sample home','UTC')").run().lastInsertRowid);
