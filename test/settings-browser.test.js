@@ -1640,12 +1640,12 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
   });
   await t.test('planned meals are opt-in and show multiple escaped labels, empty days and stale status', async () => {
     mealPlan = { state: 'stale', days: [
-      { date: '2026-10-25', meals: ['Soup', '<b>Salad</b>'] }, { date: '2026-10-26', meals: [] }
+      { date: '2026-10-25', meals: ['Soup', '<b>Salad</b>'] }, { date: '2026-10-26', meals: [] }, { date: '2026-10-27', meals: [], unavailable: true }
     ] };
     try {
       await click('[data-nav=calendar]');
       await click('[data-nav=home]');
-      await until(() => evaluate('document.querySelectorAll("#meal-board .meal-day").length === 2'));
+      await until(() => evaluate('document.querySelectorAll("#meal-board .meal-day").length === 3'));
       assert.equal(await evaluate('document.querySelector("#meal-board").getClientRects().length'), 0);
       await click('#home-edit-layout');
       await until(() => evaluate('!!document.querySelector("[data-widget-restore=meals]")'));
@@ -1656,6 +1656,7 @@ test('settings retain drafts, isolate failures, and work at phone and desktop wi
       assert.match(rows, /saved meals/i);
       assert.match(rows, /TodaySoup<b>Salad<\/b>/);
       assert.match(rows, /No meals planned/);
+      assert.match(rows, /Meal data unavailable/);
       assert.equal(await evaluate('!!document.querySelector("#meal-board b")'), false);
     } finally {
       mealPlan = { state: 'unconfigured', days: [] };

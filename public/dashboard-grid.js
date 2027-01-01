@@ -256,7 +256,9 @@ export function createVisualGridEditor({ parent, grid, onChange, liveStage, conf
     return meal ? withMealsTile(base) : base;
   };
   let original = editorGrid(grid);
-  const names = Object.entries(widgetNames).filter(([id]) => original.some(item => item.id === id));
+  // Reset can make room for meals even when the initial grid fills all 96 rows.
+  const controls = meal && !original.some(item => item.id === 'meals') ? [...original, { id: 'meals' }] : original;
+  const names = Object.entries(widgetNames).filter(([id]) => controls.some(item => item.id === id));
   for (const [id, name] of names) selected.add(new Option(name, id));
   tools.append(selected);
   const zoom = document.createElement('select');
@@ -287,7 +289,7 @@ export function createVisualGridEditor({ parent, grid, onChange, liveStage, conf
   shell.append(status);
   parent.append(shell);
   let disabled = false, gesture = null, moved = false;
-  const available = Object.fromEntries(original.map(item => [item.id, !tileFor(item.id).hidden]));
+  const available = Object.fromEntries(controls.map(item => [item.id, !tileFor(item.id).hidden]));
   const enabled = (cards, id) => id === 'meals' ? cards.meals === true : cards[id] !== false;
   const effectiveVisibility = next => Object.fromEntries(original.map(item => [item.id, item.id === 'calendar' || (enabled(next, item.id) && available[item.id])]));
   const startingVisibility = effectiveVisibility(initialCards);
@@ -526,7 +528,7 @@ export function createVisualGridEditor({ parent, grid, onChange, liveStage, conf
     return { x, y, w: left ? item.w + item.x - x : item.w + dx, h: top ? item.h + item.y - y : item.h + dy };
   }
   let mealControls;
-  for (const item of value) {
+  for (const item of controls) {
     const tile = tileFor(item.id);
     if (tile !== meal) {
       tile.classList.add('visual-grid-tile');
@@ -617,7 +619,19 @@ export function createVisualGridEditor({ parent, grid, onChange, liveStage, conf
   observer.observe(stage);
   function syncMealControls() {
     if (!tiles.has('meals')) return;
-    const hidden = meal.hidden;
+    const hidden = meal.hidden || !original.some(item => item.id === 'meals');
+    available.meals = !hidden;
+    const button = visibilityButtons.get('meals');
+    button.disabled = disabled || hidden;
+    button.textContent = widgetNames.meals;
+    if (hidden) {
+      omitted.add('meals');
+      meal.dataset.editorOmitted = 'true';
+      if (openSettings?.id === 'meals') closeSettings();
+    } else if (meal.parentElement !== stage) {
+      meal.dataset.gridWidget = 'meals';
+      stage.append(meal);
+    }
     const { title, corners } = mealControls;
     if (hidden) {
       title.remove();
@@ -629,7 +643,7 @@ export function createVisualGridEditor({ parent, grid, onChange, liveStage, conf
     meal.classList.toggle('visual-grid-tile', !hidden);
     if (hidden) delete meal.dataset.widget;
     else meal.dataset.widget = 'meals';
-    visibilityButtons.get('meals').hidden = hidden;
+    button.hidden = hidden;
     const option = selected.querySelector('option[value="meals"]');
     option.hidden = option.disabled = hidden;
     if (hidden && selected.value === 'meals') selected.value = 'calendar';
@@ -638,16 +652,13 @@ export function createVisualGridEditor({ parent, grid, onChange, liveStage, conf
   const availability = new MutationObserver(() => {
     for (const [id, button] of visibilityButtons) {
       const tile = tiles.get(id);
-      if (available[id] === !tile.hidden) continue;
+      if (id === 'meals' || available[id] === !tile.hidden) continue;
       available[id] = !tile.hidden;
       button.disabled = disabled || tile.hidden;
       button.textContent = widgetNames[id] + (tile.hidden ? ' — unavailable' : '');
       if (tile.hidden) {
         omitted.add(id);
         if (openSettings?.id === id) closeSettings();
-      } else if (tile === meal && tile.parentElement !== stage) {
-        tile.dataset.gridWidget = id;
-        stage.append(tile);
       }
     }
     syncMealControls();
@@ -684,6 +695,7 @@ export function createVisualGridEditor({ parent, grid, onChange, liveStage, conf
     value: () => value.filter(item => item.id !== 'meals' || savedMeals || visibility.meals === true).map(item => ({ ...item })),
     update(next) {
       original = editorGrid(next);
+      syncMealControls();
       for (const item of original) omitted.add(item.id);
       value = editingDashboardGrid(original, effectiveVisibility(visibility));
       moved = false;

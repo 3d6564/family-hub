@@ -5,7 +5,7 @@ import { createApp } from '../src/app.js';
 import { createSession } from '../src/auth.js';
 import { openDatabase } from '../src/db.js';
 import { parseFeedEvents } from '../src/ical.js';
-import { eventSpanDays } from '../public/calendar-view.js';
+import { calendarFetchRange, eventSpanDays } from '../public/calendar-view.js';
 
 const settings = '/api/integrations/anylist';
 const provider = settings + '/provider';
@@ -272,7 +272,7 @@ test('stale results roll forward at household midnight without shifting meal lab
   const fresh = await api(meals);
   remote.data.delete(source.url);
   t.mock.timers.tick(31 * 60000);
-  const next = days.slice(1).concat({ date: '2027-03-21', meals: [] });
+  const next = days.slice(1).concat({ date: '2027-03-21', meals: [], unavailable: true });
   next[0] = { date: '2027-03-14', meals: ['Toast'] };
   assert.deepEqual(await api(meals), { state: 'stale', lastSuccessAt: fresh.lastSuccessAt, days: next });
 });
@@ -307,4 +307,24 @@ test('invalid subscriptions retain saved meals and cancelled entries disappear',
   remote.data.set(source.url, soup.replace('END:VEVENT', 'STATUS:CANCELLED\r\nEND:VEVENT'));
   assert.equal((await api(meals)).state, 'empty');
   assert.deepEqual((await api(calendar)).events, []);
+});
+
+test('calendar range includes household meals at both visible edges across time zones', async t => {
+  const { api, configure, remote } = await setup(t);
+  await configure();
+  remote.data.set(source.url, ics(['early', ':20270313T070000Z', 'Early'], ['late', ':20270321T043000Z', 'Late']));
+  const { from, to } = calendarFetchRange(new Date(2027, 2, 13), 8);
+  const result = await api('/api/calendar/events?from=' + from.toISOString() + '&to=' + to.toISOString());
+  assert.deepEqual(result.events.map(event => eventSpanDays(event)[0].date), [days[0].date, days[7].date]);
+});
+
+test('saving an unchanged provider keeps both last-good snapshots', async t => {
+  const { api, configure, remote } = await setup(t);
+  await configure();
+  const fresh = await api(meals);
+  const saved = await api(calendar);
+  remote.data.delete(source.url);
+  await api(provider, 'PUT', { enabled: true });
+  assert.deepEqual(await api(meals), { ...fresh, state: 'stale' });
+  assert.deepEqual((await api(calendar)).events, saved.events);
 });

@@ -140,11 +140,11 @@ export function createAnyListConnector(db, { key = process.env.FAMILY_HUB_INTEGR
     settings,
     setProvider(householdId, enabled) { return exclusive(householdId, async () => {
       if (typeof enabled !== 'boolean') throw new AnyListError('Choose whether to enable AnyList.', 400);
-      const resuming = enabled && !providerEnabled(householdId);
+      if (enabled === providerEnabled(householdId)) return settings(householdId);
       db.prepare(`INSERT INTO anylist_capabilities(household_id,provider_enabled) VALUES (?,?)
         ON CONFLICT(household_id) DO UPDATE SET provider_enabled=excluded.provider_enabled`).run(householdId, Number(enabled));
       // A selection may have changed while provider reads were suspended.
-      if (resuming) attempts.delete(householdId);
+      if (enabled) attempts.delete(householdId);
       notify(householdId);
       await notifyProvider(householdId);
       return settings(householdId);

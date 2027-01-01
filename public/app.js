@@ -1,4 +1,4 @@
-import { calendarGridWindow, eventSpanDays } from './calendar-view.js';
+import { calendarFetchRange, calendarGridWindow, eventSpanDays } from './calendar-view.js';
 import { createRecentRoutineCompletions, routinePeriodGroups, routineUndoKey } from './routine-view.js';
 import { createSettingsForms } from './settings-forms.js';
 import { createListsView } from './lists-view.js';
@@ -138,8 +138,8 @@ let calendarRequest = 0;
 async function renderCalendar(){
   const request = ++calendarRequest;
   const {start,end}=monthRange(),weekStartsOn=me.household.weekStartsOn,{gridStart,cellCount,rollingForward}=calendarGridWindow(start,new Date(),weekStartsOn,pinnedMonth);const titleFormat=new Intl.DateTimeFormat(undefined,{month:'long',year:'numeric'});$('#month-title').textContent=rollingForward?`${new Intl.DateTimeFormat(undefined,{month:'long'}).format(start)} – ${titleFormat.format(new Date(start.getFullYear(),start.getMonth()+1,1))}`:titleFormat.format(start);$('.weekdays').innerHTML=Array.from({length:7},(_,i)=>['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][(weekStartsOn+i)%7]).map(d=>`<div>${d}</div>`).join('');
-  const gridEnd=new Date(gridStart);gridEnd.setDate(gridStart.getDate()+cellCount);
-  let calendarData={events:[],errors:[]};try{calendarData=await api(`/api/calendar/events?from=${encodeURIComponent(gridStart.toISOString())}&to=${encodeURIComponent(gridEnd.toISOString())}`)}catch(error){calendarData.errors=[{message:error.message}]}
+  const { from, to } = calendarFetchRange(gridStart, cellCount);
+  let calendarData={events:[],errors:[]};try{calendarData=await api(`/api/calendar/events?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`)}catch(error){calendarData.errors=[{message:error.message}]}
   if (request !== calendarRequest) return;
   const warning=$('#calendar-errors');warning.hidden=!calendarData.errors.length;warning.textContent=calendarData.errors.map(e=>e.message).join(' ');
   const staleFeedIds=new Set(calendarData.errors.filter(error=>Number.isSafeInteger(error.feedId)).map(error=>error.feedId));
@@ -670,9 +670,9 @@ async function renderMealBoard() {
   board.hidden = ['disabled', 'unconfigured'].includes(plan.state);
   const message = { error: 'Meals unavailable.', stale: 'Showing saved meals. Refresh failed.', empty: 'No meals planned for the next eight days.' }[plan.state];
   const dates = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
-  const rows = plan.days.map(({ date, meals }, index) => {
+  const rows = plan.days.map(({ date, meals, unavailable }, index) => {
     const label = index ? dates.format(new Date(date)) : 'Today';
-    return `<div class="meal-day"><strong>${escape(label)}</strong><span>${meals.map(escape).join('<br>') || 'No meals planned'}</span></div>`;
+    return `<div class="meal-day"><strong>${escape(label)}</strong><span>${unavailable ? 'Meal data unavailable' : meals.map(escape).join('<br>') || 'No meals planned'}</span></div>`;
   });
   paintMarkup($('#meal-board-list'), (message ? `<p role="status">${message}</p>` : '') + rows.join(''));
 }

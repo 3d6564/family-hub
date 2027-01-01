@@ -57,7 +57,7 @@ export function createMeals(db, fetchEvents, changed) {
         const previous = entry.result;
         entry.result = previous?.lastSuccessAt ? {
           state: 'stale', lastSuccessAt: previous.lastSuccessAt,
-          days: days.map(day => previous.days.find(old => old.date === day.date) || day)
+          days: days.map(day => previous.days.find(old => old.date === day.date) || { ...day, unavailable: true })
         } : inactive('error');
       }
       if (snapshots.get(home) !== entry) return inactive(anyListCapabilities(db, home).mealPlan.feedId ? 'disabled' : 'unconfigured');

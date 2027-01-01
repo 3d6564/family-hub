@@ -14,6 +14,13 @@ export function calendarGridWindow(month, today, weekStartsOn, pinned = false) {
   return { gridStart, cellCount, rollingForward };
 }
 
+/** Include each visible civil day from UTC+14 through UTC−12, even on a travelling display. */
+export function calendarFetchRange(gridStart, cellCount) {
+  const first = Date.UTC(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate());
+  const hour = 3600000;
+  return { from: new Date(first - 14 * hour), to: new Date(first + (24 * cellCount + 12) * hour) };
+}
+
 function dateKey(date) {
   return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-');
 }

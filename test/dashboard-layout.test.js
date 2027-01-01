@@ -58,7 +58,7 @@ test('available meals can be shown in the visual editor and disappear when avail
     <section data-view="chores"></section><section id="token-board"></section>
     <section id="meal-board" class="card" hidden></section></aside></div></main><div id="tools"></div>
     <script type="module">
-      import { createDashboardGrid, createVisualGridEditor } from '${assets}dashboard-grid.js';
+      import { createDashboardGrid, createVisualGridEditor, defaultDashboardGrid } from '${assets}dashboard-grid.js';
       const runtime = createDashboardGrid();
       const root = document.documentElement, meal = document.querySelector('#meal-board');
       const check = ok => { if (!ok) throw new Error('Unexpected meal tile state'); };
@@ -97,6 +97,29 @@ test('available meals can be shown in the visual editor and disappear when avail
       meal.hidden = true;
       await Promise.resolve();
       check(!meal.offsetWidth);
+      const full = defaultDashboardGrid().map(({ id }, index) => ({
+        id, x: index === 4 ? 6 : 0, y: Math.min(index, 3) * 24, w: index < 3 ? 12 : 6, h: 24,
+      }));
+      meal.hidden = false;
+      runtime.update(full);
+      document.body.dataset.homeEditing = '';
+      const legacy = createVisualGridEditor({ parent: document.querySelector('#tools'),
+        grid: full, liveStage: runtime.element(), onChange() {} });
+      legacy.cards({});
+      for (let attempt = 0; attempt < 2; attempt++) {
+        check(JSON.stringify(legacy.value()) === JSON.stringify(full));
+        check(document.querySelectorAll('.visual-grid-tile').length === 5);
+        legacy.update(null);
+        legacy.cards({});
+        const restore = document.querySelector('[data-widget-restore="meals"]');
+        check(!restore.hidden && !restore.disabled);
+        restore.click();
+        check(meal.offsetWidth && legacy.value().length === 6);
+        legacy.update(full);
+        legacy.cards({});
+        check(!meal.offsetWidth && restore.hidden);
+      }
+      legacy.destroy();
       root.dataset.mealTest = 'passed';
     </script>`);
   for (const width of [390, 1280]) {
